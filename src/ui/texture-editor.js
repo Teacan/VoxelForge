@@ -7,6 +7,7 @@ import { FACE, FACE_NAMES, PRESETS, paintPreset, hexToRgb, rgbToHex } from '../c
 import { native, canvasToBytes, openFile, bytesToImage, saveFile } from '../core/platform.js';
 import { icon } from './icons.js';
 import { ModelMap, MAP_MODES, DIR_NAMES } from '../core/uvmap.js';
+import { generateTexture, applyTiles, guideOverlay, TEXGEN_DEFAULTS } from '../core/texgen.js';
 import { FacePaint } from '../core/facepaint.js';
 
 const unionRect = (a, b) => (!a ? b : !b ? a : [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
@@ -100,6 +101,69 @@ export class TextureEditor {
     this.updateAseInfo();
     if (changed && on) this.pctrl.autoRotate = false;
     return true;
+  }
+
+  // ---------- Textur aus dem Modell generieren ----------
+  async generateDialog() {
+    const app = this.app, saved = { ...TEXGEN_DEFAULTS, ...JSON.parse(localStorage.getItem('voxelforge-texgen') || '{}') };
+    const PRESETS = {
+      weich: { ao: 0.45, edges: 0.35, outline: false, noise: 0.08, blockVar: 0.05, light: 0, gradient: 0 },
+      pixel: { ao: 0.3, edges: 0, outline: true, noise: 0.04, blockVar: 0.03, light: 0.5, gradient: 0 },
+      verwittert: { ao: 0.6, edges: 0.2, outline: false, noise: 0.2, blockVar: 0.12, light: 0, gradient: 0.4 },
+      eingebacken: { ao: 0.55, edges: 0.3, outline: false, noise: 0.06, blockVar: 0.04, light: 0.8, gradient: 0.2 },
+    };
+    const sl = (id, label, v, tip) => `<label class="tg-row" title="${tip}"><span>${label}</span><input type="range" id="tg-${id}" min="0" max="100" value="${Math.round(v * 100)}"><b id="tg-${id}-v">${Math.round(v * 100)}</b></label>`;
+    const r = await app.modal(`
+      <h2>Textur aus dem Modell generieren</h2>
+      <p class="muted">Berechnet für jede sichtbare Fläche eine Grundtextur aus Materialfarbe, Schatten in Ecken und Kehlen, Kanten und Rauschen. Das Ergebnis ist normale Bemalung: Du kannst danach in der Map oder direkt am Modell weitermalen, und es landet in jedem Export (GLB/OBJ mit Textur).</p>
+      <div class="presets">${Object.keys(PRESETS).map((k) => `<button class="btn small" data-tg="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>
+      ${sl('ao', 'Schatten in Ecken', saved.ao, 'Ambient Occlusion: dunkelt Kehlen und Innenecken ab')}
+      ${sl('edges', 'Kanten aufhellen', saved.edges, 'Außenkanten heller – betont die Form')}
+      ${sl('noise', 'Rauschen', saved.noise, 'Unregelmäßige Pixel für einen lebendigen Look')}
+      ${sl('blockVar', 'Block-Unterschiede', saved.blockVar, 'Jeder Block leicht anders hell')}
+      ${sl('light', 'Licht einbacken', saved.light, 'Oben hell, unten dunkel – für Spiele ohne eigene Beleuchtung')}
+      ${sl('gradient', 'Nach unten dunkler', saved.gradient, 'Verlauf über die Modellhöhe')}
+      <label class="chk"><input type="checkbox" id="tg-outline" ${saved.outline ? 'checked' : ''}> Dunkle Umrisslinie an Außenkanten (Pixel-Look)</label>
+      <label class="chk"><input type="checkbox" id="tg-keep" ${saved.keep ? 'checked' : ''}> Vorhandene Bemalung als Grundlage behalten</label>
+      <p class="muted mini">Auflösung: ${app.paint.res} Pixel pro Block (in der Map unter „Pixel pro Block“ änderbar). Rückgängig mit Strg+Z.</p>`,
+    ['Abbrechen', 'Generieren'], (m) => {
+      const upd = (id) => { m.querySelector(`#tg-${id}-v`).textContent = m.querySelector(`#tg-${id}`).value; };
+      m.querySelectorAll('input[type=range]').forEach((i) => i.addEventListener('input', () => upd(i.id.slice(3))));
+      m.querySelectorAll('[data-tg]').forEach((b) => b.addEventListener('click', () => {
+        const pr = PRESETS[b.dataset.tg];
+        for (const [k, v] of Object.entries(pr)) {
+          if (k === 'outline') m.querySelector('#tg-outline').checked = v;
+          else { m.querySelector(`#tg-${k}`).value = Math.round(v * 100); upd(k); }
+        }
+      }));
+    });
+    if (r !== 1) return;
+    const q = (id) => +document.getElementById(`tg-${id}`).value / 100;
+    const o = { ao: q('ao'), edges: q('edges'), noise: q('noise'), blockVar: q('blockVar'), light: q('light'), gradient: q('gradient'),
+      outline: document.getElementById('tg-outline').checked, keep: document.getElementById('tg-keep').checked };
+    localStorage.setItem('voxelforge-texgen', JSON.stringify(o));
+    this.generate(o);
+  }
+
+  generate(o) {
+    const app = this.app;
+    if (!app.model.voxels.size) { app.toast('Das Modell ist leer – baue zuerst etwas.', 'info'); return null; }
+    const t0 = performance.now();
+    this._writing = true;
+    let res;
+    try { res = generateTexture(app, o); } finally { this._writing = false; }
+    app.model.pushCustom('Textur generieren', () => applyTiles(app.paint, res.undo), () => applyTiles(app.paint, res.redo));
+    if (this.mapMode) { try { this.map.build(); } catch {} this.refreshFaces(); this.draw(); this.updatePreview(); }
+    else this.map.stale = true;
+    app.scheduleAutosave();
+    const ms = Math.round(performance.now() - t0);
+    app.toast(res.skipped ? `${res.changed} Flächen texturiert, ${res.skipped} passten nicht mehr in den Speicher (weniger Pixel pro Block wählen).` : `Textur generiert: ${res.changed} Flächen in ${ms} ms.`, res.skipped ? 'error' : 'info', 5000);
+    return res;
+  }
+
+  async exportGuide() {
+    try { if (this.map.stale || !this.map.canvas) this.map.build(); } catch (e) { this.app.toast(e.message, 'error', 6000); return; }
+    await saveFile(`${this.app.fileStem()}_vorlage.png`, await canvasToBytes(guideOverlay(this.map)), 'png');
   }
 
   rebuildMap(mode) {
@@ -308,10 +372,14 @@ export class TextureEditor {
         <label class="mini">Aufteilung <select id="tx-map-mode">${Object.entries(MAP_MODES).map(([k, v]) => `<option value="${k}" ${k === mp.mode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label class="mini">Pixel pro Block <select id="tx-map-res">${[4, 8, 16, 32].map((r) => `<option ${r === mp.T ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
         <button class="btn small" id="tx-map-rebuild" title="Map neu aus dem aktuellen Modell aufbauen">Neu aufbauen</button>
+        <button class="btn small accent" id="tx-map-gen" title="Fertige Grundtextur aus dem Modell berechnen: Schatten in Ecken, Kanten, Rauschen, Licht">✨ Textur generieren…</button>
+        <button class="btn small" id="tx-map-guide" title="Map mit Blockraster und Teile-Umrissen als PNG speichern – Vorlage zum Malen in Aseprite/Photoshop">Malvorlage (PNG)</button>
         <span class="mini muted">${mp.charts?.length || 0} Teile · ${mp.faceCount || 0} Flächen · ${mp.canvas?.width}×${mp.canvas?.height} px</span>`;
       el.querySelector('#tx-map-mode').addEventListener('change', (e) => this.rebuildMap(e.target.value));
       el.querySelector('#tx-map-res').addEventListener('change', (e) => { this.app.paint.setRes(+e.target.value); this.app.syncPaintRes?.(); this.rebuildMap(); });
       el.querySelector('#tx-map-rebuild').addEventListener('click', () => this.rebuildMap());
+      el.querySelector('#tx-map-gen').addEventListener('click', () => this.generateDialog());
+      el.querySelector('#tx-map-guide').addEventListener('click', () => this.exportGuide());
       return;
     }
     const m = this.mat;

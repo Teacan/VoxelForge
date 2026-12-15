@@ -212,6 +212,7 @@ class App {
         <div class="mini muted" id="br-info"></div>
         <button class="btn small" id="br-clear">${icon('trash')} Gesamte Bemalung entfernen</button>
         <button class="btn small" id="br-map">${icon('map')} Als ganze Textur-Map bearbeiten</button>
+        <button class="btn small" id="br-texgen">✨ Textur aus Modell generieren…</button>
         <div class="mini muted" style="margin-top:6px" id="br-note"></div>
       </div>
 
@@ -515,6 +516,7 @@ class App {
     $('#br-hex').addEventListener('change', (e) => { const v = e.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) this.setPaintColor('#' + v.replace('#', '')); });
     $('#br-alpha').addEventListener('input', (e) => { st.paintAlpha = +e.target.value; $('#br-alpha-v').textContent = Math.round(st.paintAlpha / 2.55) + '%'; });
     $('#br-map').addEventListener('click', () => { this.showTab('texture'); this.textureEditor.setMapMode(true); });
+    $('#br-texgen').addEventListener('click', () => { this.showTab('texture'); if (this.textureEditor.setMapMode(true)) this.textureEditor.generateDialog(); });
     $('#br-size').addEventListener('input', (e) => { st.brushSize = +e.target.value; $('#br-size-v').textContent = st.brushSize; });
     this.recentPaint = [];
     this.renderSwatches('#br-palette', PALETTE);

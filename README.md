@@ -67,6 +67,9 @@ Unter „Referenzbilder“ PNG/JPG laden oder einfach in die 3D-Ansicht ziehen. 
 Im Import-Dialog wählst du: Modell ersetzen oder hinzufügen, und ob die Farben als Materialien übernommen, auf vorhandene Materialien abgebildet oder ganz neutral (nur Form, selbst bemalen) importiert werden.
 Größere Modelle als 256 werden automatisch verkleinert. Selbsttest aller Leser: `tests/import-test.js`.
 
+## Textur aus dem Modell generieren
+Im Textur-Editor unter „Ganzes Modell“ (oder rechts „✨ Textur aus Modell generieren…“): berechnet für alle sichtbaren Flächen eine Grundtextur aus der Materialfarbe mit Schatten in Ecken und Kehlen (AO), hellen Kanten oder dunkler Umrisslinie, Rauschen, Block-Unterschieden und optional eingebackenem Licht. Vorlagen: Weich, Pixel, Verwittert, Eingebacken. Das Ergebnis ist normale Bemalung – weitermalen in der Map oder am Modell, Export mit Textur (GLB/OBJ), Rückgängig mit Strg+Z. „Malvorlage (PNG)“ speichert die Map mit Blockraster und Umrissen der Teile zum Malen in Aseprite oder Photoshop.
+
 ## Symmetrie
 Rechts unter „Symmetrie“ die Achsen X/Y/Z einschalten (oder Alt+X / Alt+Y / Alt+Z): Zeichnen, Radieren, Malen und Formen werden gespiegelt. Farbige Spiegelebenen zeigen, wo gespiegelt wird (abschaltbar). „Auf Modell“ legt die Ebenen durch die Mitte des Modells, „Mitte“ zurück in die Mitte des Arbeitsbereichs. Mit „Auch die KI baut gespiegelt“ gilt die Symmetrie auch für den KI-Assistenten. Die Einstellung bleibt gespeichert.
 

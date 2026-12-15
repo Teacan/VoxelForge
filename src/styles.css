@@ -355,3 +355,7 @@ label.row > span { min-width: 34px; text-align: right; }
 
 .sym-row { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; flex-wrap: wrap; }
 .sym-row #sym-c { flex: 1; }
+
+/* Textur-Generator */
+.tg-row { display: grid; grid-template-columns: 150px 1fr 32px; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+.tg-row b { text-align: right; font-weight: 500; color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
