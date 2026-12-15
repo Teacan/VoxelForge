@@ -67,7 +67,12 @@ Unter „Referenzbilder“ PNG/JPG laden oder einfach in die 3D-Ansicht ziehen. 
 Im Import-Dialog wählst du: Modell ersetzen oder hinzufügen, und ob die Farben als Materialien übernommen, auf vorhandene Materialien abgebildet oder ganz neutral (nur Form, selbst bemalen) importiert werden.
 Größere Modelle als 256 werden automatisch verkleinert. Selbsttest aller Leser: `tests/import-test.js`.
 
+## Symmetrie
+Rechts unter „Symmetrie“ die Achsen X/Y/Z einschalten (oder Alt+X / Alt+Y / Alt+Z): Zeichnen, Radieren, Malen und Formen werden gespiegelt. Farbige Spiegelebenen zeigen, wo gespiegelt wird (abschaltbar). „Auf Modell“ legt die Ebenen durch die Mitte des Modells, „Mitte“ zurück in die Mitte des Arbeitsbereichs. Mit „Auch die KI baut gespiegelt“ gilt die Symmetrie auch für den KI-Assistenten. Die Einstellung bleibt gespeichert.
+
 ## KI-Bau-Assistent (lokal)
+Qualität im Kopf des Assistenten: **Schnell** (ein Durchgang), **Gründlich** (feine Details, danach prüft die KI ihr Ergebnis anhand von Ansichten von vorne/rechts/oben und bessert nach) und **Maximal** (zwei Kontrollrunden, mit einem Bildmodell wie `gemma3:12b` auch per Bild der 3D-Ansicht). Angehängte Bilder werden zuerst genau analysiert (Teile, Proportionen, Farben). Fertige Bausteine: Häuser, Figuren und Gegenstände (Schwert, Dolch, Axt, Hammer, Streitkolben, Speer, Stab, Bogen, Schild, Truhe, Fass, Kiste, Tisch, Stuhl, Bett, Fackel, Regal). „✨ Verfeinern“ startet eine weitere Kontrollrunde.
+
 
 Unten in der 3D-Ansicht: **KI**-Knopf oder **Strg+K**. Beschreibe auf Deutsch, was gebaut oder geändert werden soll („Baue einen Turm mit Zinnen“, „Mach das Modell hohl“). Die KI sieht Arbeitsbereich, Materialien und eine grobe Höhenkarte und antwortet mit Bau-Aktionen (Quader, Kugel, Zylinder, Linien, Generatoren, Spiegeln …). Jede Antwort ist **ein** Rückgängig-Schritt. Es wird nie Code aus der Antwort ausgeführt.
 

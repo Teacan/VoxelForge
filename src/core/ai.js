@@ -5,6 +5,7 @@ import { key, unkey } from './model.js';
 import { boxCells, lineCells, ellipsoidCells, generate, GENERATORS, transforms } from './ops.js';
 import { hexToRgb, rgbToHex } from './materials.js';
 import { figureCells, FIGURE_COLORS } from './gen-figure.js';
+import { itemCells, ITEM_COLORS, ITEM_ROLE_NAMES, ITEM_TYPES } from './gen-items.js';
 
 const native = window.native;
 
@@ -12,6 +13,8 @@ export const AI_DEFAULTS = {
   provider: 'ollama', // 'ollama' | 'openai'
   url: 'http://localhost:11434',
   model: '',
+  quality: 'good', // 'fast' | 'good' | 'best' – Detailgrad + Selbstkontrolle
+  visionModel: '', // optional: Modell mit Bildverständnis für Bildanalyse und Sichtprüfung
   temperature: 0.3,
 };
 export const PROVIDERS = {
@@ -61,6 +64,21 @@ async function http(url, { method = 'GET', body, onChunk, signal } = {}) {
 
 const trimUrl = (u) => u.replace(/\/+$/, '').replace(/\/v1$/, '');
 
+/** erkennt Endlos-Wiederholungen am Ende des Textes (ein kurzes Stück 30× und öfter hintereinander) */
+export function isLooping(t) {
+  // ein einzelnes Raster mit über 80 Zeilen ist praktisch immer eine Endlosschleife
+  const r = t.lastIndexOf('"rows"');
+  if (r >= 0 && t.indexOf(']', r + 8) < 0 && (t.slice(r).match(/","/g) || []).length > 80) return true;
+  const tail = t.slice(-2400);
+  for (let L = 3; L <= 160; L++) {
+    const u = tail.slice(-L);
+    let k = 0, i = tail.length;
+    while (i >= L && tail.slice(i - L, i) === u) { k++; i -= L; }
+    if ((L <= 40 && k >= 30 && k * L >= 600) || (L > 40 && k >= 14)) return true;
+  }
+  return false;
+}
+
 export class AIClient {
   constructor(cfg) { this.cfg = cfg; }
 
@@ -76,8 +94,21 @@ export class AIClient {
 
   /** Chat mit Streaming. onToken(text) bekommt den bisherigen Gesamttext. */
   /** messages[i].images: optionale Bilder als data:-URLs (nur Modelle mit Bildverständnis) */
-  async chat(messages, { onToken, signal } = {}) {
+  /** Fähigkeiten eines Ollama-Modells (z. B. 'vision'); null, wenn unbekannt */
+  async capabilities(model = this.cfg.model) {
+    if (this.cfg.provider !== 'ollama' || !model) return null;
+    try {
+      const d = JSON.parse(await http(`${trimUrl(this.cfg.url)}/api/show`, { method: 'POST', body: { model } }));
+      return d.capabilities || (d.projector_info ? ['completion', 'vision'] : ['completion']);
+    } catch { return null; }
+  }
+
+  async chat(messages, { onToken, signal, model, temperature, json = true, repeatPenalty = 1.05, maxTokens = 4096 } = {}) {
     const base = trimUrl(this.cfg.url);
+    // eigener Abbruch, damit Endlos-Wiederholungen gestoppt werden können
+    const lc = new AbortController();
+    let looped = false;
+    if (signal) { if (signal.aborted) lc.abort(); else signal.addEventListener('abort', () => lc.abort()); }
     messages = messages.map((msg) => {
       if (!msg.images?.length) return { role: msg.role, content: msg.content };
       if (this.cfg.provider === 'ollama') return { role: msg.role, content: msg.content, images: msg.images.map((u) => u.replace(/^data:[^,]*,/, '')) };
@@ -100,18 +131,24 @@ export class AIClient {
         } catch (e) { if (e.message && !e.message.includes('JSON')) throw e; }
       }
       onToken?.(text);
+      if (!looped && text.length > 1500 && text.length % 8 < 4 && isLooping(text)) { looped = true; lc.abort(); }
     };
+    try {
     if (ollama) {
       await http(`${base}/api/chat`, {
-        method: 'POST', signal, onChunk,
-        body: { model: this.cfg.model, messages, stream: true, format: 'json', options: { temperature: this.cfg.temperature, num_ctx: 8192, num_predict: 4096, repeat_penalty: 1.05 } },
+        method: 'POST', signal: lc.signal, onChunk,
+        body: { model: model || this.cfg.model, messages, stream: true, ...(json ? { format: 'json' } : {}), keep_alive: '30m', options: { temperature: temperature ?? this.cfg.temperature, num_ctx: 12288, num_predict: maxTokens, repeat_penalty: repeatPenalty } },
       });
     } else {
       await http(`${base}/v1/chat/completions`, {
-        method: 'POST', signal, onChunk,
-        body: { model: this.cfg.model || undefined, messages, stream: true, temperature: this.cfg.temperature, max_tokens: 4096 },
+        method: 'POST', signal: lc.signal, onChunk,
+        body: { model: model || this.cfg.model || undefined, messages, stream: true, temperature: temperature ?? this.cfg.temperature, max_tokens: maxTokens, frequency_penalty: repeatPenalty > 1.05 ? 0.3 : 0 },
       });
     }
+    } catch (e) {
+      if (!looped) throw e;
+    }
+    if (looped) { const err = new Error('Die KI hat sich in einer Wiederholung verfangen'); err.code = 'LOOP'; err.partial = text; throw err; }
     if (buf.trim()) onChunk('\n');
     return text;
   }
@@ -147,7 +184,14 @@ FIGUREN (Menschen, Charaktere, Körper, Krieger, NPCs): IMMER "figure" – nie a
   Zwerge: height 18–22, weight 0.7, legs 0.1, head 1.3, beard "long". Riesen/Orks: muscle 0.9, weight 0.7. Kinder: "age":"child".
   Mehrere Figuren: mehrere figure-Aktionen mit verschiedenen center (mind. 10 Abstand).
 
-FLACHE DINGE UND UMRISSE (Messer, Schwerter, Äxte, Schilde, Schilder, Buchstaben, Logos, Blätter, Silhouetten, Pixelbilder): IMMER "profile" – du ZEICHNEST die Form als Zeichenraster, das Tool setzt die Voxel:
+WAFFEN, SCHILDE, MÖBEL (fertige, exakt gerechnete Formen – IMMER bevorzugen):
+- {"op":"item","type":"sword","center":[x,z],"length":32,"style":"simple|fantasy","colors":{"metal":"#b9bec6","handle":"#6b4a2b"}}
+  type: sword (Schwert), dagger (Dolch/Messer), axe (Axt; "double":true = Doppelaxt), hammer, mace (Streitkolben), spear (Speer/Lanze), staff (Magierstab), bow (Bogen), shield (Schild; "shape":"round|kite"), chest (Truhe), barrel (Fass), crate (Kiste), table, chair, bed, torch (Fackel), shelf (Bücherregal).
+  length = Größe in Voxeln (Waffen = Gesamtlänge, Möbel = Breite bzw. Höhe). style "fantasy" = verziert mit Edelstein, Gold, Dorn. "orient":"flat" = liegt auf dem Boden.
+  colors (optional, nur wenn gewünscht): metal, edge (Schneide), dark, iron, handle, wrap (Griffwicklung), gold, gem, wood, wood_dark, cloth, pad, string.
+  "double":true bei zweischneidig/Doppelaxt/Doppelklinge. Farbwünsche über "colors", NIE ein profile über das item zeichnen – es ist schon fertig. Ergänzungen nur daneben (Ständer, Scheide, Runen mit einzelnen voxels).
+
+ANDERE FLACHE DINGE UND UMRISSE (Messer- und Klingenformen, die item nicht kennt, Schilder, Buchstaben, Logos, Blätter, Silhouetten, Pixelbilder): IMMER "profile" – du ZEICHNEST die Form als Zeichenraster, das Tool setzt die Voxel:
 - {"op":"profile","plane":"xy","at":[x,y,z],"depth":1,"legend":{"b":"#c9ced6","h":"#3a2a20"},"rows":["....bb..","...bbb..","hhhbb..."]}
   rows: jede Zeile ein Text, alle gleich lang. "." = leer, jedes andere Zeichen = Material aus legend (Name, Index oder "#rrggbb").
   plane "xy" = steht aufrecht (Spalten = x, oberste Zeile = oben); "zy" = aufrecht seitlich (Spalten = z); "xz" = liegt flach auf dem Boden (Spalten = x, Zeilen = z von hinten nach vorne). depth = Dicke. Ohne "at" wird es mittig auf den Boden gelegt.
@@ -229,6 +273,93 @@ export function looksLikeRefusal(text) {
   return /(kann|darf|werde)[^.]{0,40}nicht[^.]{0,40}(erf[üu]llen|erstellen|helfen|machen)|richtlinien|unangemessen|i can(no|')t|i'm sorry|cannot (help|assist|fulfill)|not able to (help|create)|gegen meine/i.test(String(text));
 }
 
+// ---------- Qualität ----------
+export const QUALITY = {
+  fast: { name: 'Schnell', passes: 0, detail: 'normal' },
+  good: { name: 'Gründlich', passes: 1, detail: 'fine' },
+  best: { name: 'Maximal', passes: 2, detail: 'fine', vision: true },
+};
+
+/** Zusatz-Anweisungen je Detailgrad (hängt am Auftrag) */
+export function detailHint(level) {
+  if (level !== 'fine') return '';
+  return `DETAILGRAD: FEIN. Baue so, dass man das Objekt sofort erkennt:
+- Erst die typischen Merkmale überlegen (was unterscheidet es von ähnlichen Dingen?) und im "plan" auflisten, dann jedes davon bauen.
+- Groß genug für Details: Hauptobjekt meist 24–48 Voxel in der größten Richtung (Figuren height 48–64, Waffen 24–40 lang), sofern der Nutzer keine Größe nennt und es in den Arbeitsbereich passt.
+- Proportionen wie beim echten Vorbild (Verhältnisse im plan nennen, z. B. Griff : Klinge = 1 : 3).
+- Kanten, Rahmen, Leisten, Griffe, Nieten, Gürtel, Fensterkreuze usw. in eigenem Material absetzen.
+- Flächen nicht einfarbig: 2–3 Farbtöne derselben Farbe (hell oben/vorne, dunkler unten/hinten).
+- Waffen, Schilde, Möbel: zuerst item (style "fantasy" für verzierte), danach Feinheiten ergänzen. Andere flache Dinge: profile. Details und Farbtöne direkt im Raster zeichnen, mit eigenen Buchstaben (z. B. s = Schneide hell, b = Klinge, d = Klinge dunkel, h = Griff, w = Wicklung, g = Parierstange). Gewölbte Mitte: zweites, schmaleres profile davor und dahinter.
+- Figuren: figure mit passenden Parametern; danach Ausrüstung (Gürtel, Waffe, Umhang) mit box/profile ergänzen.
+- Gebäude: house; danach Details wie Fensterläden, Balken, Stufen, Laternen.
+- Runde Dinge mit sphere/cylinder statt eckig, schräge mit line oder profile.`;
+}
+
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+/**
+ * Ansichten des Modells als Text (vorne, rechts, oben) – so „sieht“ die KI ihr Ergebnis.
+ * Buchstabe = Material (Legende darunter), . = leer. Große Modelle werden verkleinert.
+ */
+export function sceneViews(app, maxW = 40) {
+  const m = app.model, lib = app.materials;
+  if (!m.voxels.size) return '';
+  const b = m.bounds();
+  const step = Math.max(1, Math.ceil(Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / maxW));
+  const cell = (v, i) => Math.floor((v - b.min[i]) / step);
+  const n = [0, 1, 2].map((i) => cell(b.max[i], i) + 1);
+  const front = new Map(), side = new Map(), top = new Map(), used = new Map();
+  const keep = (map, k, depth, mi) => { const o = map.get(k); if (!o || depth > o[0]) map.set(k, [depth, mi]); };
+  for (const [k, mi] of m.voxels) {
+    const [x, y, z] = unkey(k);
+    const cx = cell(x, 0), cy = cell(y, 1), cz = cell(z, 2);
+    keep(front, `${cx},${cy}`, z, mi); // von vorne (großes z) gesehen
+    keep(side, `${cz},${cy}`, x, mi); // von rechts (großes x) gesehen
+    keep(top, `${cx},${cz}`, y, mi); // von oben
+    used.set(mi, (used.get(mi) || 0) + 1);
+  }
+  const letter = new Map([...used.entries()].sort((a, c) => c[1] - a[1]).map(([mi], i) => [mi, LETTERS[i] || '?']));
+  const grid = (map, w, h, flipRows, flipCols) => {
+    const rows = [];
+    for (let r = 0; r < h; r++) {
+      const rr = flipRows ? h - 1 - r : r;
+      let line = '';
+      for (let c = 0; c < w; c++) { const cc = flipCols ? w - 1 - c : c; const o = map.get(`${cc},${rr}`); line += o ? letter.get(o[1]) : '.'; }
+      rows.push(line);
+    }
+    return rows.join('\n');
+  };
+  const legend = [...letter.entries()].map(([mi, L]) => `${L}=${lib.list[mi]?.name ?? mi} ${lib.list[mi] ? rgbToHex(...lib.average(mi)) : ''}`).join(', ');
+  const sc = step > 1 ? ` (verkleinert: 1 Zeichen = ${step} Voxel)` : '';
+  return `ANSICHTEN DES MODELLS${sc} – Buchstabe = Material, . = leer
+Legende: ${legend}
+VON VORNE (Spalten = x von ${b.min[0]} nach rechts, Zeilen = y von oben ${b.max[1]} nach unten ${b.min[1]}):
+${grid(front, n[0], n[1], true, false)}
+VON RECHTS (Spalten = z von ${b.max[2]} links nach ${b.min[2]} rechts, Zeilen = y von oben nach unten):
+${grid(side, n[2], n[1], true, true)}
+VON OBEN (Spalten = x nach rechts, Zeilen = z von ${b.min[2]} oben nach ${b.max[2]} unten):
+${grid(top, n[0], n[2], false, false)}`;
+}
+
+/** Auftrag für die Selbstkontrolle nach dem Bauen */
+export function refinePrompt(task, plan, round, total, hasImage) {
+  return `SELBSTKONTROLLE ${round}/${total}
+Ursprünglicher Auftrag: ${task}
+${plan ? `Dein Plan war: ${plan}\n` : ''}Oben siehst du, wie das gebaute Modell jetzt aussieht${hasImage ? ' (Ansichten als Text und ein Bild der 3D-Ansicht)' : ''}.
+Prüfe kritisch wie ein Grafiker:
+1. Erkennt man sofort, was es ist? Welche typischen Merkmale fehlen oder sind falsch?
+2. Stimmen Proportionen, Symmetrie und Ausrichtung? Gibt es Löcher, schwebende Teile, falsche Farben?
+3. Welche Feinheiten (Kanten, Farbabstufungen, kleine Teile) würden es deutlich besser machen?
+Schreib die Mängel in "plan" und antworte mit KORREKTUR-Aktionen, die das bestehende Modell verbessern (ergänzen, wegnehmen mit erase/erase_box, umfärben mit replace_material oder voxels). Kein "clear".
+Ist die Grundform falsch (z. B. nur ein Klotz statt einer Axt), entferne das falsche Teil mit erase_box und baue es richtig neu – Waffen/Möbel mit item, andere flache Dinge mit profile.
+Halte die Antwort kurz: keine riesigen Raster mit gleichen Zeilen, höchstens 48 Zeilen pro profile.
+Wenn das Modell schon gut ist: "actions": [] und in "say" kurz warum.`;
+}
+
+/** Auftrag für die Bildanalyse vor dem Nachbauen */
+export const IMAGE_ANALYSIS_PROMPT = `Analysiere das Bild genau, damit man das Objekt als Voxel-Modell nachbauen kann. Antworte als JSON:
+{"objekt": "was ist es", "ansicht": "von wo ist es zu sehen", "groesse": "Verhältnis Breite : Höhe : Tiefe", "teile": [{"name": "...", "form": "...", "lage": "wo am Objekt, relativ", "groesse": "Anteil am Ganzen", "farbe": "#rrggbb"}], "merkmale": ["was es unverwechselbar macht"], "feinheiten": ["kleine Details, Muster, Kanten"]}
+Sei genau bei Proportionen und Farben, nenne mindestens 5 Teile, wenn vorhanden.`;
+
 export function describeScene(app) {
   const m = app.model, s = m.size, lib = app.materials;
   const per = new Map();
@@ -261,7 +392,7 @@ Arbeitsbereich: x 0–${s.x - 1}, y 0–${s.y - 1}, z 0–${s.z - 1} (Mitte x=${
 Voxel: ${m.voxels.size}${b ? `, belegt von [${b.min}] bis [${b.max}]` : ' (leer)'}
 Gewähltes Material: ${app.state.material}
 Materialien:
-${mats}${hm}`;
+${mats}${hm}${m.voxels.size && m.voxels.size < 200000 ? '\n\n' + sceneViews(app, 32) : ''}`;
 }
 
 // ---------- Modell → Beispiel-Aktionen (zum Anlernen) ----------
@@ -320,6 +451,23 @@ export function modelToActions(app) {
 }
 
 // ---------- Antwort lesen ----------
+/** holt alle vollständigen Aktionen aus einer abgeschnittenen Antwort ("actions": [ {...}, {...}, {...abgeschnitt) */
+export function salvageActions(t) {
+  const a = t.search(/"(actions|steps)"\s*:\s*\[/);
+  if (a < 0) return [];
+  let i = t.indexOf('[', a) + 1, depth = 0, start = -1, inStr = false, esc = false;
+  const out = [];
+  for (; i < t.length; i++) {
+    const ch = t[i];
+    if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') { if (depth === 0) start = i; depth++; }
+    else if (ch === '}') { depth--; if (depth === 0 && start >= 0) { try { out.push(JSON.parse(t.slice(start, i + 1))); } catch { /* kaputtes Stück überspringen */ } start = -1; } }
+    else if (ch === ']' && depth === 0) break;
+  }
+  return out;
+}
+
 export function parseReply(text) {
   let t = text.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
   const s = t.indexOf('{'), e = t.lastIndexOf('}');
@@ -327,19 +475,24 @@ export function parseReply(text) {
   let j;
   try { j = JSON.parse(t.slice(s, e + 1)); } catch {
     // häufige Fehler kleiner Modelle: Kommas am Ende
-    try { j = JSON.parse(t.slice(s, e + 1).replace(/,\s*([}\]])/g, '$1')); } catch { return { say: text.trim(), actions: [], parseError: true }; }
+    try { j = JSON.parse(t.slice(s, e + 1).replace(/,\s*([}\]])/g, '$1')); } catch {
+      const rescued = salvageActions(t);
+      if (rescued.length) return { say: (t.match(/"say"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] || '').replace(/\\"/g, '"'), actions: rescued, salvaged: true };
+      return { say: text.trim(), actions: [], parseError: true };
+    }
   }
   const actions = Array.isArray(j) ? j : j.actions || j.steps || (j.op ? [j] : []);
   return { say: j.say || j.message || j.answer || '', actions: Array.isArray(actions) ? actions : [] };
 }
 
 // ---------- Ausführen ----------
-const ALIAS = { character: 'figure', person: 'figure', human: 'figure', body: 'figure', figur: 'figure', npc: 'figure', silhouette: 'profile', outline: 'profile', sprite: 'profile', pixelart: 'profile', extrude: 'profile', building: 'house', hut: 'house', cottage: 'house', haus: 'house', dach: 'roof', cube: 'box', cuboid: 'box', fill: 'box', delete: 'erase_box', remove: 'erase_box', clear_box: 'erase_box', ball: 'sphere', ellipsoid: 'sphere', tube: 'cylinder', column: 'cylinder', set: 'voxels', place: 'voxels', delete_voxels: 'erase', generator: 'generate', material: 'add_material', new_material: 'add_material', move: 'shift', translate: 'shift', replace: 'replace_material' };
+const ALIAS = { weapon: 'item', waffe: 'item', prop: 'item', object: 'item', furniture: 'item', möbel: 'item', gegenstand: 'item', character: 'figure', person: 'figure', human: 'figure', body: 'figure', figur: 'figure', npc: 'figure', silhouette: 'profile', outline: 'profile', sprite: 'profile', pixelart: 'profile', extrude: 'profile', building: 'house', hut: 'house', cottage: 'house', haus: 'house', dach: 'roof', cube: 'box', cuboid: 'box', fill: 'box', delete: 'erase_box', remove: 'erase_box', clear_box: 'erase_box', ball: 'sphere', ellipsoid: 'sphere', tube: 'cylinder', column: 'cylinder', set: 'voxels', place: 'voxels', delete_voxels: 'erase', generator: 'generate', material: 'add_material', new_material: 'add_material', move: 'shift', translate: 'shift', replace: 'replace_material' };
 const MAX_CELLS = 400000;
 
 export function runActions(app, actions, label = 'KI', opts = {}) {
   const m = app.model, lib = app.materials;
   const log = [], errors = [];
+  const protect = opts.protect || new Set(); // Zellen fertiger Gegenstände
   let placed = 0, removed = 0, cells = 0;
   const int = (v, d = 0) => (Number.isFinite(+v) ? Math.round(+v) : d);
   const vec = (v, name) => {
@@ -362,11 +515,13 @@ export function runActions(app, actions, label = 'KI', opts = {}) {
     }
     throw new Error(`Material „${v}“ unbekannt`);
   };
-  const put = (x, y, z, mi) => {
+  const put1 = (x, y, z, mi) => {
     if (++cells > MAX_CELLS) throw new Error('Zu viele Voxel in einer Antwort');
     const had = m.has(x, y, z);
     if (m.set(x, y, z, mi) && !had) placed++;
   };
+  // Symmetrie des Editors auch für die KI (wenn eingeschaltet)
+  const put = opts.mirror ? (x, y, z, mi) => { for (const c of opts.mirror([x, y, z])) put1(c[0], c[1], c[2], mi); } : put1;
   const del = (x, y, z) => { if (m.has(x, y, z) && m.set(x, y, z, null)) removed++; };
   const applyMap = (next) => {
     for (const k of m.voxels.keys()) if (!next.has(k)) { const [x, y, z] = unkey(k); del(x, y, z); }
@@ -700,6 +855,50 @@ export function runActions(app, actions, label = 'KI', opts = {}) {
             log.push(res.info);
             break;
           }
+          case 'item': {
+            const c = a.center ?? a.at ?? a.position;
+            let cx = Math.floor(m.size.x / 2), cz = Math.floor(m.size.z / 2), by = 0;
+            if (Array.isArray(c)) { if (c.length === 2) { cx = int(c[0], cx); cz = int(c[1], cz); } else { cx = int(c[0], cx); by = int(c[1], 0); cz = int(c[2], cz); } }
+            const ip = { ...(a.params || {}), ...a };
+            // Wörter aus dem Auftrag sind verlässlicher als die Parameter kleiner Modelle
+            const task = String(opts.task || '');
+            if (/zweischneid|doppel|double/i.test(task)) ip.double = true;
+            if (/fantasy|verziert|magisch|episch|legendär|elfen|ornate/i.test(task) && !ip.style) ip.style = 'fantasy';
+            if (/rund/i.test(task) && /schild/i.test(task)) ip.shape = 'round';
+            // in der Selbstkontrolle ersetzt ein neues item das alte, statt ein zweites danebenzustellen
+            if (opts.refine && protect.size) {
+              for (const k of protect) if (m.voxels.has(k)) { const [qx, qy, qz] = unkey(k); del(qx, qy, qz); }
+              protect.clear();
+              log.push('Alten Gegenstand ersetzt');
+            }
+            const res = itemCells(ip, { center: [cx, cz], base: by });
+            const top = Math.max(...res.cells.map((q) => q[1]));
+            if (top >= m.size.y) {
+              const need = Math.min(256, top + 3);
+              m.size = { ...m.size, y: need }; app.viewport?.rebuildHelpers(); app.updateSizeInputs?.();
+              log.push(`Arbeitsbereich auf ${need} Höhe vergrößert`);
+            }
+            const given = { ...(a.colors || {}) };
+            const mats = {};
+            const roleMat = (r) => {
+              if (mats[r] !== undefined) return mats[r];
+              const g = given[r];
+              if (g !== undefined && !/^#?[0-9a-f]{6}$/i.test(String(g))) { try { return (mats[r] = mat(g)); } catch { /* unbekannt → Standard */ } }
+              const hex = /^#?[0-9a-f]{6}$/i.test(String(g || '')) ? '#' + String(g).replace('#', '').toLowerCase() : ITEM_COLORS[r] || '#a0a0a0';
+              const cc = hexToRgb(hex);
+              let i = lib.list.findIndex((_, j) => { const av = lib.average(j); return Math.abs(av[0] - cc[0]) + Math.abs(av[1] - cc[1]) + Math.abs(av[2] - cc[2]) < 12; });
+              if (i < 0) {
+                let name = ITEM_ROLE_NAMES[r] || r;
+                if (lib.list.some((x) => x.name.toLowerCase() === name.toLowerCase())) name = `${name} ${hex}`;
+                i = lib.add({ name, color: hex, ...(r === 'fire' || r === 'flame' ? { emissive: 1 } : {}) });
+                if (i < 0) i = app.state.material ?? 0; else log.push(`Material „${name}“ angelegt`);
+              }
+              return (mats[r] = i);
+            };
+            for (const [x, y, z, r] of res.cells) { put(x, y, z, roleMat(r)); protect.add(key(x, y, z)); }
+            log.push(res.info);
+            break;
+          }
           case 'profile': {
             let rows = Array.isArray(a.rows) ? a.rows : Array.isArray(a.grid) ? a.grid : String(a.rows || a.grid || a.pattern || '').split('\n');
             rows = rows.map((r) => String(r)).filter((r) => r.length);
@@ -719,6 +918,12 @@ export function runActions(app, actions, label = 'KI', opts = {}) {
             const legend = a.legend || a.materials || a.key || {};
             const cache = new Map();
             const cm = (ch) => { if (!cache.has(ch)) cache.set(ch, legend[ch] !== undefined ? mat(legend[ch]) : mat(a.material)); return cache.get(ch); };
+            // nicht über einen fertigen Gegenstand (item) malen – das macht ihn fast immer schlechter
+            if (protect.size) {
+              let hit = 0, tot = 0;
+              rows.forEach((row, r) => { const up = Hh - 1 - r; for (let c = 0; c < row.length; c++) { if ('. _-0'.includes(row[c])) continue; tot++; const k = plane === 'zy' || plane === 'yz' ? key(at[0], at[1] + up, at[2] + c) : plane === 'xz' || plane === 'zx' ? key(at[0] + c, at[1], at[2] + r) : key(at[0] + c, at[1] + up, at[2]); if (protect.has(k) && m.voxels.has(k)) hit++; } });
+              if (tot && hit / tot > 0.2) throw new Error('würde den fertigen Gegenstand übermalen – übersprungen (Farben über item.colors ändern)');
+            }
             let n = 0;
             rows.forEach((row, r) => {
               const up = Hh - 1 - r;

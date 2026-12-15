@@ -145,6 +145,8 @@ export class Viewport {
     axis([0, 0, 0], [0, s.y, 0], '#5fc46a');
     this.gridObj = grid;
     this.helpers.add(grid);
+    this.symObj = null; // wurde mit helpers.clear() entfernt
+    queueMicrotask(() => this.updateSymPlanes());
 
     const box = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(s.x, s.y, s.z)),
@@ -331,13 +333,48 @@ export class Viewport {
   }
 
   // ---------- Bearbeiten mit Symmetrie ----------
+  // Spiegel-Summe je Achse: gespiegelt wird p -> S - p (S = Größe-1 = Mitte des Arbeitsbereichs, oder eigene Mitte)
+  symSum() {
+    const s = this.model.size, c = this.app.state.symCenter || {};
+    return [c.x ?? s.x - 1, c.y ?? s.y - 1, c.z ?? s.z - 1];
+  }
+
   symCells(c) {
-    const s = this.model.size, sym = this.app.state.symmetry;
+    const sym = this.app.state.symmetry, S = this.symSum();
     let out = [c];
-    if (sym.x) out = out.flatMap((p) => [p, [s.x - 1 - p[0], p[1], p[2]]]);
-    if (sym.y) out = out.flatMap((p) => [p, [p[0], s.y - 1 - p[1], p[2]]]);
-    if (sym.z) out = out.flatMap((p) => [p, [p[0], p[1], s.z - 1 - p[2]]]);
-    return out;
+    if (sym.x) out = out.flatMap((p) => [p, [S[0] - p[0], p[1], p[2]]]);
+    if (sym.y) out = out.flatMap((p) => [p, [p[0], S[1] - p[1], p[2]]]);
+    if (sym.z) out = out.flatMap((p) => [p, [p[0], p[1], S[2] - p[2]]]);
+    // doppelte Zellen (direkt auf der Spiegelebene) nur einmal
+    const seen = new Set();
+    return out.filter((p) => { const k = p.join(','); if (seen.has(k)) return false; seen.add(k); return true; });
+  }
+
+  /** sichtbare Spiegelebenen (rot = X, grün = Y, blau = Z) */
+  updateSymPlanes() {
+    if (this.symObj) { this.helpers.remove(this.symObj); this.symObj.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); this.symObj = null; }
+    const st = this.app.state, sym = st.symmetry;
+    this.needsUpdate = true;
+    if (st.showSymPlanes === false || !(sym.x || sym.y || sym.z)) return;
+    const s = this.model.size, S = this.symSum(), g = new THREE.Group();
+    const add = (axis, color) => {
+      const dims = [s.x, s.y, s.z];
+      const [u, v] = axis === 0 ? [2, 1] : axis === 1 ? [0, 2] : [0, 1];
+      const geo = new THREE.PlaneGeometry(dims[u], dims[v]);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false }));
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.75 }));
+      const grp = new THREE.Group(); grp.add(mesh, edge);
+      if (axis === 0) grp.rotation.y = Math.PI / 2;
+      if (axis === 1) grp.rotation.x = -Math.PI / 2;
+      const c = [s.x / 2, s.y / 2, s.z / 2]; c[axis] = (S[axis] + 1) / 2;
+      grp.position.set(...c);
+      g.add(grp);
+    };
+    if (sym.x) add(0, '#e2524f');
+    if (sym.y) add(1, '#5fc46a');
+    if (sym.z) add(2, '#4f8fe2');
+    this.symObj = g;
+    this.helpers.add(g);
   }
 
   apply(cells, mode) {
@@ -525,12 +562,12 @@ export class Viewport {
 
   // Symmetrie: gespiegelte Flächen + Pixel
   symFaces(fp) {
-    const s = this.model.size, sym = this.app.state.symmetry, T = this.app.paint.res;
+    const sym = this.app.state.symmetry, T = this.app.paint.res, S = this.symSum();
     let out = [{ ...fp, voxel: [...fp.voxel] }];
     const mir = (axis) => {
       out = out.flatMap((p) => {
         const q = { ...p, voxel: [...p.voxel] };
-        q.voxel[axis] = [s.x, s.y, s.z][axis] - 1 - p.voxel[axis];
+        q.voxel[axis] = S[axis] - p.voxel[axis];
         const faceAxis = p.dir >> 1; // 0:x 1:y 2:z
         if (faceAxis === axis) q.dir = p.dir ^ 1;
         if (axis === 1 || (axis === 2 && faceAxis === 1)) q.py = T - 1 - p.py;

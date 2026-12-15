@@ -52,6 +52,9 @@ class App {
       paintColor: '#ffffff', paintAlpha: 255, brushSize: 1, brushMode: 'brush', brushUnit: 'voxel',
       tool: 'place', mode: 'add', material: 0,
       symmetry: { x: false, y: false, z: false },
+      symCenter: {}, // eigene Spiegelmitte je Achse (Summe min+max), leer = Mitte des Arbeitsbereichs
+      showSymPlanes: true,
+      symAI: false,
       shapeDepth: 1, hollowShapes: false,
       extrudeSameMat: false, extrudeKeepMat: true,
       ao: true, showGrid: true, showBounds: true, wireframe: false, ortho: false,
@@ -96,6 +99,23 @@ class App {
     this.updateCount();
     window.addEventListener('beforeunload', () => this.autosave());
     if (native?.updateCheck) setTimeout(() => this.checkUpdates(true), 4000);
+  }
+
+  // ---------- Symmetrie ----------
+  toggleSym(axis) {
+    this.state.symmetry[axis] = !this.state.symmetry[axis];
+    this.symChanged();
+    this.status(`Symmetrie ${axis.toUpperCase()} ${this.state.symmetry[axis] ? 'an' : 'aus'}`);
+  }
+  symChanged(save = true) {
+    const st = this.state;
+    $$('#sym button').forEach((b) => b.classList.toggle('active', !!st.symmetry[b.dataset.v]));
+    const c = st.symCenter || {}, axes = ['x', 'y', 'z'].filter((a) => c[a] !== undefined);
+    if ($('#sym-c')) $('#sym-c').textContent = axes.length ? `Modell (${axes.map((a) => `${a.toUpperCase()} ${String(c[a] / 2)}`).join(', ')})` : 'Arbeitsbereich';
+    if ($('#sym-show')) $('#sym-show').checked = st.showSymPlanes !== false;
+    if ($('#sym-ai')) $('#sym-ai').checked = !!st.symAI;
+    this.viewport?.updateSymPlanes();
+    if (save) localStorage.setItem('voxelforge-sym', JSON.stringify({ symmetry: st.symmetry, center: st.symCenter, show: st.showSymPlanes, ai: st.symAI }));
   }
 
   // ---------- Updates ----------
@@ -218,7 +238,12 @@ class App {
       </div>
 
       <div class="panel-head">Symmetrie</div>
-      <div class="seg multi" id="sym"><button data-v="x">X</button><button data-v="y">Y</button><button data-v="z">Z</button></div>
+      <div class="seg multi" id="sym" title="Spiegeln beim Bauen, Malen und Radieren (Alt+X / Alt+Y / Alt+Z)"><button data-v="x">X</button><button data-v="y">Y</button><button data-v="z">Z</button></div>
+      <div class="row sym-row"><span class="mini muted">Mitte:</span> <span class="mini" id="sym-c">Arbeitsbereich</span>
+        <button class="btn small" id="sym-model" title="Spiegelebenen durch die Mitte des Modells legen">Auf Modell</button>
+        <button class="btn small" id="sym-reset" title="Spiegelebenen in die Mitte des Arbeitsbereichs">Mitte</button></div>
+      <label class="chk"><input type="checkbox" id="sym-show" checked> Spiegelebenen anzeigen</label>
+      <label class="chk"><input type="checkbox" id="sym-ai"> Auch die KI baut gespiegelt</label>
 
       <div class="panel-head">Ansicht</div>
       <label class="chk"><input type="checkbox" id="v-grid" checked> Raster</label>
@@ -282,10 +307,22 @@ class App {
     $('#shape-hollow').addEventListener('change', (e) => (this.state.hollowShapes = e.target.checked));
     $('#ex-same').addEventListener('change', (e) => (this.state.extrudeSameMat = e.target.checked));
     $('#ex-keep').addEventListener('change', (e) => (this.state.extrudeKeepMat = e.target.checked));
-    $$('#sym button').forEach((b) => b.addEventListener('click', () => {
-      this.state.symmetry[b.dataset.v] = !this.state.symmetry[b.dataset.v];
-      b.classList.toggle('active', this.state.symmetry[b.dataset.v]);
-    }));
+    $$('#sym button').forEach((b) => b.addEventListener('click', () => this.toggleSym(b.dataset.v)));
+    $('#sym-model').addEventListener('click', () => {
+      const b = this.model.bounds();
+      if (!b) return this.toast('Das Modell ist leer', 'info');
+      this.state.symCenter = { x: b.min[0] + b.max[0], y: b.min[1] + b.max[1], z: b.min[2] + b.max[2] };
+      this.symChanged();
+      this.toast('Spiegelebenen liegen jetzt in der Modellmitte', 'ok');
+    });
+    $('#sym-reset').addEventListener('click', () => { this.state.symCenter = {}; this.symChanged(); });
+    $('#sym-show').addEventListener('change', (e) => { this.state.showSymPlanes = e.target.checked; this.symChanged(); });
+    $('#sym-ai').addEventListener('change', (e) => { this.state.symAI = e.target.checked; this.symChanged(); });
+    try {
+      const sv = JSON.parse(localStorage.getItem('voxelforge-sym') || 'null');
+      if (sv) { Object.assign(this.state.symmetry, sv.symmetry || {}); this.state.symCenter = sv.center || {}; this.state.showSymPlanes = sv.show !== false; this.state.symAI = !!sv.ai; }
+    } catch { /* ignorieren */ }
+    setTimeout(() => this.symChanged(false), 0);
     const vt = (id, prop, after) => $(id).addEventListener('change', (e) => { this.state[prop] = e.target.checked; after?.(); this.viewport.applyViewOptions(); });
     vt('#v-grid', 'showGrid'); vt('#v-bounds', 'showBounds'); vt('#v-ao', 'ao'); vt('#v-wire', 'wireframe');
     vt('#v-ortho', 'ortho', () => this.viewport.setOrtho(this.state.ortho));
@@ -969,6 +1006,7 @@ class App {
       if (ctrl && k === 'z') { e.preventDefault(); return this.cmd(e.shiftKey ? 'redo' : 'undo'); }
       if (ctrl && k === 'y') { e.preventDefault(); return this.cmd('redo'); }
       if (ctrl) return;
+      if (e.altKey && (k === 'x' || k === 'y' || k === 'z')) { e.preventDefault(); return this.toggleSym(k); }
       const t = TOOLS.find((x) => x.key && x.key.toLowerCase() === k);
       if (t) return this.setTool(t.id);
       if (k === 'f') return this.cmd('frame');

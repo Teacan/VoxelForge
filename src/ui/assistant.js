@@ -1,5 +1,5 @@
 // Chat-Panel des KI-Bau-Assistenten (unten in der 3D-Ansicht)
-import { AIClient, PROVIDERS, loadAIConfig, saveAIConfig, systemPrompt, describeScene, parseReply, runActions, pickExamples, addExample, loadExamples, saveExamples, looksLikeRefusal, modelToActions } from '../core/ai.js';
+import { AIClient, PROVIDERS, loadAIConfig, saveAIConfig, systemPrompt, describeScene, parseReply, runActions, pickExamples, addExample, loadExamples, saveExamples, looksLikeRefusal, modelToActions, salvageActions, QUALITY, detailHint, refinePrompt, IMAGE_ANALYSIS_PROMPT } from '../core/ai.js';
 import { POSE_WORDS } from '../core/ai-pose.js';
 import { icon } from './icons.js';
 import { openFile, bytesToImage } from '../core/platform.js';
@@ -39,6 +39,7 @@ export class Assistant {
       <div class="ai-head">
         <span class="ai-title" title="Zum Verschieben ziehen · Doppelklick = zurücksetzen">${icon('wand')} KI-Assistent</span>
         <span class="ai-model mini muted" id="ai-model"></span>
+        <select id="ai-q" class="ai-q" title="Qualität: Schnell = ein Durchgang · Gründlich = feine Details + Selbstkontrolle · Maximal = zwei Kontrollrunden, mit Bildmodell auch Sichtprüfung">${Object.entries(QUALITY).map(([k, q]) => `<option value="${k}">${q.name}</option>`).join('')}</select>
         <button class="icon-btn" id="ai-teach" title="Anlernen: das aktuelle Modell als Vorbild speichern – die KI orientiert sich bei ähnlichen Aufträgen daran">🎓</button>
         <button class="icon-btn" id="ai-clear" title="Unterhaltung leeren">${icon('trash')}</button>
         <button class="icon-btn" id="ai-set" title="KI-Einstellungen">${icon('settings')}</button>
@@ -62,6 +63,10 @@ export class Assistant {
     $('#ai-set', el).addEventListener('click', () => this.settings());
     $('#ai-clear', el).addEventListener('click', () => { this.history = []; this.renderIntro(); });
     $('#ai-teach', el).addEventListener('click', () => this.teach());
+    const qs = $('#ai-q', el);
+    qs.value = QUALITY[this.cfg.quality] ? this.cfg.quality : 'good';
+    qs.addEventListener('change', () => { this.cfg.quality = qs.value; saveAIConfig(this.cfg); });
+    qs.addEventListener('pointerdown', (e) => e.stopPropagation());
     $('#ai-send', el).addEventListener('click', () => (this.busy ? this.stop() : this.send()));
     this.images = [];
     $('#ai-img', el).addEventListener('click', async () => { const f = await openFile(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']); if (f) this.attach(await bytesToImage(f.bytes, 'image/*'), f.name); });
@@ -243,44 +248,108 @@ export class Assistant {
       }
       return;
     }
-    const learned = images.length ? [] : pickExamples(text, 2);
-    const msgs = [
-      { role: 'system', content: systemPrompt({ adult: !!this.cfg.adult }) },
-      ...learned.flatMap((e) => [{ role: 'user', content: `AUFTRAG: ${e.prompt}` }, { role: 'assistant', content: e.reply }]),
-      ...this.history.slice(-12).filter((h) => !(h.role === 'assistant' && looksLikeRefusal(h.content))),
-      { role: 'user', content: `${describeScene(this.app)}\n\nAUFTRAG: ${text}${images.length ? '\n(Bild angehängt)' : ''}`, images },
-    ];
     const t0 = performance.now();
+    const Q = QUALITY[this.cfg.quality] || QUALITY.good;
+    const client = new AIClient(this.cfg);
+    const status = (t) => { out.innerHTML = `<span class="ai-dots">${t}</span>`; };
+    const tick = (label) => (t) => status(`${label} … ${t.length} Zeichen · ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+    const steps = 1 + Q.passes;
+    // Anfrage mit einem zweiten Versuch, falls die KI in eine Endlos-Wiederholung gerät
+    const ask = async (m, o) => {
+      try { return await client.chat(m, o); } catch (e) {
+        if (e.code !== 'LOOP' || ac.signal.aborted) throw e;
+        // vollständige Aktionen vor der Wiederholung behalten, statt alles neu anzufragen
+        if (e.partial && salvageActions(e.partial).length) return e.partial;
+        return client.chat(m, { ...o, repeatPenalty: 1.18, temperature: Math.min(1, (o.temperature ?? this.cfg.temperature) + 0.2) });
+      }
+    };
     try {
-      const reply = await new AIClient(this.cfg).chat(msgs, {
-        signal: ac.signal,
-        onToken: (t) => { out.innerHTML = `<span class="ai-dots">schreibt … ${t.length} Zeichen</span>`; },
-      });
+      // Bildmodell: eigenes (gemma3 …) oder das Hauptmodell, wenn es Bilder versteht
+      let visionModel = null;
+      if (images.length || Q.vision) {
+        if (this.cfg.visionModel) visionModel = this.cfg.visionModel;
+        else if ((await client.capabilities())?.includes('vision')) visionModel = this.cfg.model;
+      }
+      // 1) Bild zuerst genau analysieren lassen (Teile, Proportionen, Farben)
+      let analysis = '';
+      if (images.length && Q.passes > 0) {
+        const a = await ask([{ role: 'user', content: `${IMAGE_ANALYSIS_PROMPT}\n\nZusatz vom Nutzer: ${text}`, images }], { signal: ac.signal, model: visionModel || undefined, temperature: 0.2, onToken: tick('analysiert Bild') });
+        analysis = a.trim().slice(0, 3000);
+      }
+      // 2) Bauen
+      const learned = images.length ? [] : pickExamples(text, 2);
+      const hint = detailHint(Q.detail);
+      const msgs = [
+        { role: 'system', content: systemPrompt({ adult: !!this.cfg.adult }) },
+        ...learned.flatMap((e) => [{ role: 'user', content: `AUFTRAG: ${e.prompt}` }, { role: 'assistant', content: e.reply }]),
+        ...this.history.slice(-12).filter((h) => !(h.role === 'assistant' && looksLikeRefusal(h.content))),
+        { role: 'user', content: `${describeScene(this.app)}\n\nAUFTRAG: ${text}${images.length ? '\n(Bild angehängt)' : ''}${analysis ? `\n\nBILDANALYSE (genau so nachbauen):\n${analysis}` : ''}${hint ? `\n\n${hint}` : ''}`, images: analysis && visionModel !== this.cfg.model ? [] : images },
+      ];
+      const reply = await ask(msgs, { signal: ac.signal, onToken: tick(steps > 1 ? `Schritt 1/${steps}: baut` : 'schreibt') });
       const r = parseReply(reply);
       this.history.push({ role: 'user', content: images.length ? `[Bild] ${text}` : text }, { role: 'assistant', content: reply });
+      const allActions = [...r.actions], rounds = [];
+      let placed = 0, removed = 0, undoCount = 0, log = [], errors = [];
+      const protect = new Set();
+      const apply = (acts, label, refine = false) => {
+        const before = this.app.model.undoStack.length;
+        const res = runActions(this.app, acts, label, { adult: !!this.cfg.adult, protect, task: text, refine, mirror: this.mirrorFn() });
+        const changed = this.app.model.undoStack.length > before;
+        if (changed) undoCount++;
+        placed += res.placed; removed += res.removed; log = log.concat(res.log); errors = errors.concat(res.errors);
+        this.app.renderMaterials?.();
+        return changed;
+      };
+      if (r.actions.length) apply(r.actions, `KI: ${text.slice(0, 30)}`);
+      // 3) Selbstkontrolle: Ergebnis ansehen und nachbessern
+      if (r.actions.length && placed > 0) {
+        let plan = String(reply.match(/"plan"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] || '').slice(0, 800);
+        for (let i = 1; i <= Q.passes; i++) {
+          if (ac.signal.aborted) break;
+          let shot = [];
+          if (Q.vision && visionModel) shot = [await this.snapshot()];
+          const rq = refinePrompt(text, plan, i, Q.passes, shot.length > 0);
+          let rr;
+          try { rr = await ask([
+            { role: 'system', content: systemPrompt({ adult: !!this.cfg.adult }) },
+            { role: 'user', content: `${describeScene(this.app)}\n\n${rq}${hint ? `\n\n${hint}` : ''}`, images: shot },
+          ], { signal: ac.signal, model: shot.length ? visionModel : undefined, temperature: 0.3, maxTokens: 3072, onToken: tick(`Schritt ${i + 1}/${steps}: prüft und verfeinert`) }); }
+          catch (e) { if (e.code === 'LOOP') { rounds.push({ say: 'Kontrolle abgebrochen (Wiederholung)', n: 0 }); break; } throw e; }
+          const fr = parseReply(rr);
+          const fix = fr.actions.filter((x) => !/^(clear|resize)$/i.test(String(x.op || x.action || '')));
+          rounds.push({ say: fr.say, n: fix.length });
+          if (!fix.length) break;
+          apply(fix, `KI verfeinert ${i}`, true);
+          allActions.push(...fix);
+          plan = '';
+        }
+      }
+      // Ergebnis anzeigen
       let html = `<p>${esc(r.say || (r.actions.length ? 'Erledigt.' : reply.slice(0, 400)))}</p>`;
       if (r.parseError) html += '<p class="mini warn">Die Antwort war kein gültiges JSON – nichts geändert. Ein größeres Modell hilft oft.</p>';
+      if (r.salvaged) html += '<p class="mini muted">Antwort war abgeschnitten – die vollständigen Aktionen wurden trotzdem ausgeführt.</p>';
       if (!r.actions.length && looksLikeRefusal(r.say || reply)) {
         html += this.cfg.adult
           ? `<p class="mini warn">Das Modell <b>${esc(this.cfg.model)}</b> blockt solche Inhalte trotz 18+-Einstellung. Unter ⚙ ein weniger gefiltertes Modell wählen (z. B. <code>qwen2.5:14b</code>) – siehe „Modelle für 18+“.</p>`
           : '<p class="mini warn">Das Modell lehnt ab. Für Spiele für Erwachsene unter ⚙ „Inhalte für Erwachsene (18+)“ einschalten und ggf. ein weniger gefiltertes Modell wählen.</p>';
       }
+      if (rounds.length) html += `<div class="mini muted">Selbstkontrolle: ${rounds.map((x, i) => `${i + 1}. ${x.n ? `${x.n} Verbesserung(en)` : 'passt'}${x.say ? ` – ${esc(x.say.slice(0, 120))}` : ''}`).join(' · ')}</div>`;
+      if (analysis) html += `<details class="mini muted"><summary>Bildanalyse</summary><pre class="ai-pre">${esc(analysis)}</pre></details>`;
       if (learned.length) html += `<div class="mini muted">Gelernte Beispiele benutzt: ${learned.map((e) => '„' + esc(e.prompt.slice(0, 40)) + '“').join(', ')}</div>`;
-      if (r.actions.length) {
-        const res = runActions(this.app, r.actions, `KI: ${text.slice(0, 30)}`, { adult: !!this.cfg.adult });
-        const changed = res.placed + res.removed > 0 || res.log.some((x) => x.startsWith('Material') || x.startsWith('Arbeits'));
-        html += `<div class="ai-res mini">${res.placed ? `+${res.placed} Voxel ` : ''}${res.removed ? `−${res.removed} Voxel ` : ''}· ${r.actions.length} Aktion(en) · ${((performance.now() - t0) / 1000).toFixed(1)} s
-          ${changed ? '<button class="btn small ai-undo">↶ Rückgängig</button>' : ''}
-          ${changed ? '<button class="btn small ai-good" title="Dieses Ergebnis merken – bei ähnlichen Aufträgen dient es der KI als Vorbild">👍 Gut, merken</button>' : ''}</div>
-          <details class="mini muted"><summary>Details</summary>${res.log.map((x) => `<div>${esc(x)}</div>`).join('')}${res.errors.map((x) => `<div class="warn">⚠ ${esc(x)}</div>`).join('')}</details>`;
-        if (res.errors.length) html += `<p class="mini warn">${res.errors.length} Aktion(en) übersprungen.</p>`;
-        this.app.renderMaterials?.();
+      if (allActions.length) {
+        html += `<div class="ai-res mini">${placed ? `+${placed} Voxel ` : ''}${removed ? `−${removed} Voxel ` : ''}· ${allActions.length} Aktion(en) · ${((performance.now() - t0) / 1000).toFixed(1)} s
+          ${undoCount ? '<button class="btn small ai-undo">↶ Rückgängig</button>' : ''}
+          ${undoCount ? '<button class="btn small ai-refine" title="Noch eine Runde: die KI sieht sich das Ergebnis an und bessert nach">✨ Verfeinern</button>' : ''}
+          ${undoCount ? '<button class="btn small ai-good" title="Dieses Ergebnis merken – bei ähnlichen Aufträgen dient es der KI als Vorbild">👍 Gut, merken</button>' : ''}</div>
+          <details class="mini muted"><summary>Details</summary>${log.map((x) => `<div>${esc(x)}</div>`).join('')}${errors.map((x) => `<div class="warn">⚠ ${esc(x)}</div>`).join('')}</details>`;
+        if (errors.length) html += `<p class="mini warn">${errors.length} Aktion(en) übersprungen.</p>`;
       }
       out.className = 'ai-msg bot';
       out.innerHTML = html;
-      out.querySelector('.ai-undo')?.addEventListener('click', (e) => { this.app.cmd('undo'); e.target.disabled = true; e.target.textContent = 'rückgängig gemacht'; });
+      out.querySelector('.ai-undo')?.addEventListener('click', (e) => { for (let i = 0; i < undoCount; i++) this.app.cmd('undo'); e.target.disabled = true; e.target.textContent = 'rückgängig gemacht'; });
+      out.querySelector('.ai-refine')?.addEventListener('click', (e) => { e.target.disabled = true; this.refine(text); });
       out.querySelector('.ai-good')?.addEventListener('click', (e) => {
-        const n = addExample(text, JSON.stringify({ plan: '', say: r.say, actions: r.actions }));
+        const n = addExample(text, JSON.stringify({ plan: '', say: r.say, actions: allActions }));
         e.target.disabled = true; e.target.textContent = `gemerkt (${n})`;
       });
     } catch (e) {
@@ -288,13 +357,37 @@ export class Assistant {
       out.innerHTML = e.name === 'AbortError' || /Abgebrochen/.test(e.message)
         ? '<p>Abgebrochen.</p>'
         : images.length && /image|vision|multimodal/i.test(e.message)
-          ? `<p>Fehler: ${esc(e.message)}</p><p class="mini">Das gewählte Modell versteht keine Bilder. Ein Modell mit Bildverständnis laden, z. B. <code>ollama pull gemma3:12b</code> oder <code>qwen2.5vl:7b</code>, und unter ⚙ auswählen.</p>`
+          ? `<p>Fehler: ${esc(e.message)}</p><p class="mini">Das gewählte Modell versteht keine Bilder. Ein Modell mit Bildverständnis laden, z. B. <code>ollama pull gemma3:12b</code>, und unter ⚙ als „Bildmodell“ auswählen.</p>`
           : `<p>Fehler: ${esc(e.message)}</p><p class="mini">Läuft der KI-Server? Für Ollama: Programm starten bzw. <code>ollama serve</code>, Modell z. B. mit <code>ollama pull qwen2.5:14b</code> laden. Adresse und Modell unter ⚙ prüfen.</p>`;
     } finally {
       this.busy = null;
       btn.textContent = 'Senden';
       this.scroll();
     }
+  }
+
+  /** Spiegel-Funktion, wenn „Auch die KI baut gespiegelt“ an ist */
+  mirrorFn() {
+    const st = this.app.state, sym = st.symmetry;
+    if (!st.symAI || !(sym.x || sym.y || sym.z) || !this.app.viewport) return null;
+    return (c) => this.app.viewport.symCells(c);
+  }
+
+  /** Bild der 3D-Ansicht (schräg von vorne) für die Sichtprüfung */
+  async snapshot() {
+    const vp = this.app.viewport;
+    vp.frame();
+    vp.setView('iso');
+    const url = vp.screenshot();
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    return imageToDataUrl(img);
+  }
+
+  /** Eine weitere Verfeinerungs-Runde für den letzten Auftrag */
+  refine(task) {
+    const ta = $('#ai-text', this.el);
+    ta.value = `Verfeinere das Modell (${task}): prüfe es kritisch und ergänze fehlende Merkmale und Feinheiten. Nichts neu bauen, nur verbessern.`;
+    this.send();
   }
 
   async settings() {
@@ -306,6 +399,7 @@ export class Assistant {
       <label class="mini row">Adresse <input type="text" id="ai-url" value="${esc(c.url)}" spellcheck="false"></label>
       <div class="mini row"><span style="text-align:left">Modell</span><select id="ai-mod" style="flex:1"><option value="${esc(c.model)}">${esc(c.model || '– erst „Verbinden“ –')}</option></select>
         <button class="btn small" id="ai-test">Verbinden</button></div>
+      <div class="mini row"><span style="text-align:left" title="Modell mit Bildverständnis (z. B. gemma3:12b) – analysiert angehängte Bilder und prüft bei „Maximal“ das Ergebnis per Bild">Bildmodell</span><select id="ai-vis" style="flex:1"><option value="${esc(c.visionModel || '')}">${esc(c.visionModel || '– keins (Hauptmodell) –')}</option></select></div>
       <div class="mini" id="ai-stat"></div>
       <label class="mini row">Kreativität <input type="range" id="ai-temp" min="0" max="1" step="0.05" value="${c.temperature}"><span id="ai-temp-v">${c.temperature}</span></label>
       <label class="chk"><input type="checkbox" id="ai-adult" ${c.adult ? 'checked' : ''}> Inhalte für Erwachsene erlauben (18+)</label>
@@ -335,6 +429,9 @@ export class Assistant {
           const cur = sel.value;
           sel.innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc(x.id)}${x.size ? ` (${(x.size / 1e9).toFixed(1)} GB)` : ''}</option>`).join('');
           sel.value = list.some((x) => x.id === cur) ? cur : list[0].id;
+          const vis = $('#ai-vis', m), vcur = vis.value;
+          vis.innerHTML = '<option value="">– keins (Hauptmodell) –</option>' + list.map((x) => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('');
+          vis.value = list.some((x) => x.id === vcur) ? vcur : (list.find((x) => /gemma3|llava|vl|vision|minicpm/i.test(x.id))?.id || '');
           stat.textContent = `✓ Verbunden – ${list.length} Modell(e)`; stat.className = 'mini ok';
         } catch (e) { stat.textContent = `✗ ${e.message}`; stat.className = 'mini warn'; }
       };
@@ -360,7 +457,7 @@ export class Assistant {
       test();
     });
     if (r !== 1) return;
-    this.cfg = { provider: $('#ai-prov').value, url: $('#ai-url').value.trim(), model: $('#ai-mod').value, temperature: +$('#ai-temp').value, adult: $('#ai-adult').checked };
+    this.cfg = { provider: $('#ai-prov').value, url: $('#ai-url').value.trim(), model: $('#ai-mod').value, temperature: +$('#ai-temp').value, adult: $('#ai-adult').checked, visionModel: $('#ai-vis').value, quality: this.cfg.quality || 'good' };
     saveAIConfig(this.cfg);
     this.updateModelLabel();
     this.renderIntro();
