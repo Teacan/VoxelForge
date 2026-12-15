@@ -1,0 +1,43 @@
+{
+  "name": "voxelforge",
+  "version": "1.1.0",
+  "description": "VoxelForge – 3D Voxel-Editor mit Textur-Malen, Drehteller-Vorschau, Aseprite-Anbindung und vielen Exportformaten",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "web": "npx --yes http-server -p 5173 -c-1 .",
+    "dist": "npx --yes electron-builder --win portable",
+    "vendor": "node scripts/vendor-ai.js",
+    "postinstall": "node scripts/vendor-ai.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "electron": "^33.2.0"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  },
+  "build": {
+    "appId": "de.voxelforge.app",
+    "productName": "VoxelForge",
+    "files": [
+      "electron/**",
+      "src/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "portable"
+    },
+    "portable": {
+      "artifactName": "VoxelForge-${version}.exe"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Teacan/VoxelForge.git"
+  }
+}

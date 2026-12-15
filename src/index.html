@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' app: 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' app: blob:; style-src 'self' app: 'unsafe-inline'; img-src 'self' app: data: blob:; media-src 'self' blob:; connect-src 'self' app: data: blob: http://localhost:* http://127.0.0.1:* https://huggingface.co https://*.huggingface.co https://*.hf.co">
+  <title>VoxelForge</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo"><span class="logo-mark"></span>Voxel<b>Forge</b></div>
+    <nav class="menus">
+      <div class="menu">
+        <button class="menu-btn">Datei</button>
+        <div class="menu-list">
+          <button data-cmd="new">Neues Projekt… <kbd>Strg+N</kbd></button>
+          <button data-cmd="open">Projekt öffnen… <kbd>Strg+O</kbd></button>
+          <button data-cmd="save">Projekt speichern <kbd>Strg+S</kbd></button>
+          <hr>
+          <button data-cmd="import-model">Voxel-/3D-Modell importieren… <kbd>Strg+I</kbd></button>
+          <button data-cmd="import-image">Bild → Voxel (Ansichten / KI-Tiefe)… <kbd>Strg+B</kbd></button>
+          <button data-cmd="bridge">Bild → 3D-Modell (Linux-Brücke / GLB)…</button>
+          <button data-cmd="import-aseprite">Aseprite-Datei → Voxel…</button>
+          <hr>
+          <button data-cmd="export-quick">Schnell-Export GLB <kbd>Strg+E</kbd></button>
+          <button data-cmd="tab-export">Alle Exportformate…</button>
+          <hr>
+          <button data-cmd="ai">KI-Assistent <kbd>Strg+K</kbd></button>
+          <button data-cmd="settings">Einstellungen…</button>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Bearbeiten</button>
+        <div class="menu-list">
+          <button data-cmd="undo">Rückgängig <kbd>Strg+Z</kbd></button>
+          <button data-cmd="redo">Wiederholen <kbd>Strg+Y</kbd></button>
+          <hr>
+          <button data-cmd="center">Modell zentrieren</button>
+          <button data-cmd="hollow">Aushöhlen (Innenvoxel entfernen)</button>
+          <button data-cmd="scale2">Verdoppeln (×2)</button>
+          <button data-cmd="halve">Halbieren (÷2)</button>
+          <button data-cmd="clear">Alles löschen</button>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Ansicht</button>
+        <div class="menu-list">
+          <button data-cmd="frame">Modell einpassen <kbd>F</kbd></button>
+          <button data-cmd="view-front">Vorne <kbd>1</kbd></button>
+          <button data-cmd="view-right">Rechts <kbd>3</kbd></button>
+          <button data-cmd="view-top">Oben <kbd>7</kbd></button>
+          <button data-cmd="view-iso">Isometrisch <kbd>0</kbd></button>
+          <button data-cmd="ortho">Orthografisch umschalten <kbd>5</kbd></button>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Hilfe</button>
+        <div class="menu-list">
+          <button data-cmd="help">Tastenkürzel &amp; Bedienung <kbd>?</kbd></button>
+          <button data-cmd="update">Nach Updates suchen…</button>
+        </div>
+      </div>
+    </nav>
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-tab="model">Modellieren</button>
+      <button class="tab" data-tab="texture">Texturen</button>
+      <button class="tab" data-tab="preview">Vorschau</button>
+      <button class="tab" data-tab="export">Export</button>
+    </div>
+    <div class="project-name"><input id="project-name" value="Unbenannt" spellcheck="false" title="Projektname"></div>
+  </header>
+
+  <main>
+    <!-- MODELLIEREN -->
+    <div class="tabpage active" data-page="model">
+      <div class="toolbar-left" id="tools"></div>
+      <div class="vp-col">
+        <div class="viewport" id="viewport">
+          <div class="vp-overlay">
+            <div class="mode-pill" id="mode-pill"></div>
+          </div>
+        </div>
+        <div class="timeline" id="timeline"></div>
+      </div>
+      <aside class="panel side" id="model-panel"></aside>
+    </div>
+
+    <!-- TEXTUREN -->
+    <div class="tabpage tex-page" data-page="texture" id="texture-page"></div>
+
+    <!-- VORSCHAU -->
+    <div class="tabpage pv-page" data-page="preview" id="preview-page"></div>
+
+    <!-- EXPORT -->
+    <div class="tabpage ex-page" data-page="export" id="export-page"></div>
+  </main>
+
+  <footer class="statusbar">
+    <span id="st-coords">–</span>
+    <span id="st-count">0 Voxel</span>
+    <span id="st-size"></span>
+    <span class="grow" id="st-msg"></span>
+    <span id="st-platform"></span>
+  </footer>
+
+  <div class="toasts" id="toasts"></div>
+  <div class="modal-bg" id="modal-bg"><div class="modal" id="modal"></div></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
