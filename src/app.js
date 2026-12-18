@@ -2,6 +2,7 @@
 import { VoxelModel, key } from './core/model.js';
 import { MaterialLibrary, DEFAULT_MATERIALS, PRESETS, paintPreset, rgbToHex, hexToRgb } from './core/materials.js';
 import { GENERATORS, generate, transforms } from './core/ops.js';
+import { humanCells, humanWorkspace, HUMAN_SKIN } from './core/gen-human.js';
 import { EXPORTERS, runExport, imageToVoxels } from './core/exporters.js';
 import { native, isDesktop, saveFile, saveFiles, openFile, bytesToText, bytesToImage } from './core/platform.js';
 import { Viewport } from './ui/viewport.js';
@@ -696,6 +697,20 @@ class App {
   async newProject() {
     const r = await this.modal(`
       <h2>Neues Projekt</h2>
+      <div class="panel-head">Vorlage</div>
+      <div class="seg" id="np-tpl">
+        <button data-v="empty" class="active">Leer</button>
+        <button data-v="human">Mensch (T-Pose)</button>
+      </div>
+      <div id="np-human" style="display:none">
+        <p class="muted">Anatomische Grundfigur für eigene Charaktere: exakt symmetrisch, Arme waagerecht – fertig zum Umbauen, Anziehen und Riggen.</p>
+        <div class="panel-head">Körperbau</div>
+        <div class="seg" id="np-body"><button data-v="male">Männlich</button><button data-v="neutral" class="active">Neutral</button><button data-v="female">Weiblich</button></div>
+        <div class="panel-head">Höhe in Voxeln</div>
+        <div class="seg" id="np-height">${[[32, 'Klein'], [64, 'Mittel'], [96, 'Groß'], [128, 'Sehr groß']].map(([h, n]) => `<button data-v="${h}" class="${h === 96 ? 'active' : ''}">${n} · ${h}</button>`).join('')}</div>
+        <p class="mini muted" id="np-human-info"></p>
+      </div>
+      <div id="np-empty">
       <p class="muted">Größe des Arbeitsbereichs (max. 256):</p>
       <div class="size-row big">
         <label>X <input type="number" id="np-x" value="32" min="1" max="256"></label>
@@ -705,21 +720,43 @@ class App {
       <div class="presets">
         ${[[16, 16, 16], [32, 32, 32], [64, 64, 64], [16, 32, 16], [128, 64, 128]].map((s) => `<button class="btn small" data-np="${s.join(',')}">${s.join('×')}</button>`).join('')}
       </div>
+      </div>
       <label class="chk"><input type="checkbox" id="np-keep" checked> Materialien behalten</label>`, ['Abbrechen', 'Erstellen'], (m) => {
       $$('[data-np]', m).forEach((b) => b.addEventListener('click', () => { const [x, y, z] = b.dataset.np.split(','); $('#np-x').value = x; $('#np-y').value = y; $('#np-z').value = z; }));
+      const sync = () => {
+        const human = $('#np-tpl .active', m).dataset.v === 'human', h = +$('#np-height .active', m).dataset.v, w = humanWorkspace(h);
+        $('#np-human', m).style.display = human ? '' : 'none'; $('#np-empty', m).style.display = human ? 'none' : '';
+        $('#np-human-info', m).textContent = `Arbeitsbereich ${w.x}×${w.y}×${w.z}. ${h < 64 ? 'Nur die Grundform, für Gesicht und Finger ist es zu klein.' : h < 96 ? 'Mit Gesicht und Muskeln, Finger zusammengefasst.' : 'Mit Gesicht, Muskeln und einzelnen Fingern.'}`;
+      };
+      for (const id of ['#np-tpl', '#np-body', '#np-height']) $$(`${id} button`, m).forEach((b) => b.addEventListener('click', () => { $$(`${id} button`, m).forEach((x) => x.classList.toggle('active', x === b)); sync(); }));
+      sync();
     });
     if (r !== 1) return;
-    const size = { x: +$('#np-x').value || 32, y: +$('#np-y').value || 32, z: +$('#np-z').value || 32 };
+    const human = $('#np-tpl .active').dataset.v === 'human' ? humanCells({ height: +$('#np-height .active').dataset.v, body: $('#np-body .active').dataset.v }) : null;
+    const size = human?.size || { x: +$('#np-x').value || 32, y: +$('#np-y').value || 32, z: +$('#np-z').value || 32 };
     if (!$('#np-keep').checked) { this.materials.list = []; DEFAULT_MATERIALS.forEach((m) => this.materials.add(m)); }
-    this.model.load(new Map(), size);
+    const voxels = new Map();
+    if (human) {
+      let skin = this.materials.list.findIndex((m) => m.name === 'Haut');
+      if (skin < 0) skin = this.materials.add({ name: 'Haut', color: HUMAN_SKIN });
+      skin = Math.max(0, skin); // Materialliste voll
+      for (const c of human.cells) voxels.set(key(...c), skin);
+      this.selectMaterial(skin);
+    }
+    this.model.load(voxels, size);
     this.anim.deserialize(null);
     this.rig.deserialize(null);
     this.paint.clear();
     this.refs?.clear();
-    this.projectName = 'Unbenannt';
+    this.projectName = human ? 'Figur' : 'Unbenannt';
     $('#project-name').value = this.projectName;
     this.viewport.rebuildHelpers();
     this.viewport.frame(true);
+    if (human) { // schräg von vorne, ganze Figur im Bild
+      const { camera, controls } = this.viewport, t = controls.target;
+      camera.position.set(t.x + 0.5, t.y + 0.25, t.z + 1);
+      this.viewport.frame();
+    }
     this.updateSizeInputs();
   }
 

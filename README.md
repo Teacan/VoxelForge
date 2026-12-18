@@ -67,6 +67,9 @@ Unter „Referenzbilder“ PNG/JPG laden oder einfach in die 3D-Ansicht ziehen. 
 Im Import-Dialog wählst du: Modell ersetzen oder hinzufügen, und ob die Farben als Materialien übernommen, auf vorhandene Materialien abgebildet oder ganz neutral (nur Form, selbst bemalen) importiert werden.
 Größere Modelle als 256 werden automatisch verkleinert. Selbsttest aller Leser: `tests/import-test.js`.
 
+## Vorlage: Mensch in T-Pose
+**Neues Projekt → Mensch (T-Pose)** startet mit einer anatomischen Grundfigur für eigene Charaktere. Wählbar sind Körperbau (männlich, neutral, weiblich) und Höhe (32, 64, 96 oder 128 Voxel), der Arbeitsbereich passt sich an. Die Figur ist exakt symmetrisch, blickt nach vorne und besteht aus einem Material „Haut“. Ab 96 Voxeln hat sie einzelne Finger. Auto-Rig erkennt Körper, Kopf, Arme und Beine direkt.
+
 ## Textur aus dem Modell generieren
 Im Textur-Editor unter „Ganzes Modell“ (oder rechts „✨ Textur aus Modell generieren…“): berechnet für alle sichtbaren Flächen eine Grundtextur aus der Materialfarbe mit Schatten in Ecken und Kehlen (AO), hellen Kanten oder dunkler Umrisslinie, Rauschen, Block-Unterschieden und optional eingebackenem Licht. Vorlagen: Weich, Pixel, Verwittert, Eingebacken. Das Ergebnis ist normale Bemalung – weitermalen in der Map oder am Modell, Export mit Textur (GLB/OBJ), Rückgängig mit Strg+Z. „Malvorlage (PNG)“ speichert die Map mit Blockraster und Umrissen der Teile zum Malen in Aseprite oder Photoshop.
 

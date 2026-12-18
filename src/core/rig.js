@@ -254,6 +254,23 @@ export class Rig extends EventTarget {
       const cs = comps(layers.get(y) || []).filter((c) => c.length >= 1);
       if (cs.length >= 2) { legTop = y; if (!legComps || cs.length >= legComps.length) legComps = cs; } else if (legTop >= min[1]) break;
     }
+    const hipY = legTop + 1; // erste Schicht, in der die Beine zusammenkommen
+    if (kind === 'human' && legComps) {
+      // Mensch: die oberste Schicht mit genau zwei Teilen zählt (Zehen und Ferse können am Boden getrennt sein)
+      for (let y = legTop; legComps.length !== 2 && y >= min[1]; y--) { const cs = comps(layers.get(y) || []); if (cs.length === 2) legComps = cs; }
+      if (legComps.length === 2) {
+        // Berühren sich die Oberschenkel, ist die Figur in der Mitte noch dünn: weiter bis zum Schritt
+        const mid = (centroid(legComps[0])[0] + centroid(legComps[1])[0]) / 2, cols = [Math.floor(mid - 0.01), Math.floor(mid)];
+        const thin = (y) => {
+          const n = new Map();
+          for (const k of layers.get(y) || []) { const x = P.get(k)[0]; n.set(x, (n.get(x) || 0) + 1); }
+          return n.size > 0 && Math.min(...cols.map((x) => n.get(x) || 0)) < Math.max(...n.values()) * 0.8;
+        };
+        // ... aber nicht bis dorthin, wo daneben Hände oder Kleidung anfangen
+        const span = (y) => { const [a, b] = extent(layers.get(y) || [], 0); return b - a + 1; }, hipW = span(hipY);
+        while (legTop + 1 < min[1] + size[1] * 0.55 && span(legTop + 1) <= hipW * 1.2 && comps(layers.get(legTop + 1) || []).length <= 2 && thin(legTop + 1)) legTop++;
+      }
+    }
     const assign = new Map();
     const body = this.addBone(kind === 'animal' ? 'Rumpf' : 'Körper', [(min[0] + max[0] + 1) / 2, legTop + 1, (min[2] + max[2] + 1) / 2]);
     const result = { ok: true, kind, bones: 1, root: body };
@@ -285,16 +302,31 @@ export class Rig extends EventTarget {
       const width = (y) => { const l = layers.get(y); if (!l) return 0; const [a, b] = extent(l, 0); return b - a + 1; };
       // Kopf beginnt dort, wo die Figur im oberen Teil deutlich schmaler wird (Hals/Schultern)
       let neckY = null;
+      // T-Pose: eine Schicht im oberen Teil ist viel breiter als der Rumpf
+      let tpose = null;
+      {
+        const ws = []; let yA = null;
+        for (let y = legTop + 1; y <= max[1]; y++) { ws.push(width(y)); if (yA === null || width(y) > width(yA)) yA = y; }
+        const torso = ws.slice(0, Math.max(1, yA - legTop - 1)).sort((a, b) => a - b)[Math.max(0, (yA - legTop - 1) >> 1)] || 0;
+        if (torso && yA > min[1] + size[1] * 0.5 && yA < max[1] && width(yA) > torso * 2.2) {
+          let low = yA; while (low - 1 > legTop + 1 && width(low - 1) > torso * 1.4) low--;
+          let thin = Infinity; const half = (yA + max[1]) / 2;
+          for (let y = yA + 1; y <= Math.max(yA + 1, half); y++) if (width(y)) thin = Math.min(thin, width(y));
+          neckY = yA; while (neckY + 1 < max[1] && width(neckY + 1) > thin * 1.3) neckY++;
+          tpose = { low, pit: extent(layers.get(low - 1) || layers.get(low), 0) };
+        }
+      }
       const yTop = max[1], yFrom = Math.max(legTop + 2, Math.round(min[1] + size[1] * 0.5));
-      for (let y = yFrom; y <= yTop; y++) { const w = width(y), wb = width(y - 1); if (w > 0 && w < wb * 0.85) { neckY = y - 1; break; } }
+      for (let y = yFrom; y <= yTop && !tpose; y++) { const w = width(y), wb = width(y - 1); if (w > 0 && w < wb * 0.85) { neckY = y - 1; break; } }
       if (neckY == null) neckY = Math.round(max[1] - size[1] * 0.22); // kein deutlicher Hals
       // Rumpf-Breite an der Hüfte (bzw. unterste Rumpfschicht)
-      const hip = layers.get(legTop + 1) || layers.get(legTop + 2) || [];
+      const hip = layers.get(hipY) || layers.get(hipY + 1) || [];
       let [tx0, tx1] = hip.length ? extent(hip, 0) : [min[0], max[0]];
       if (!legComps) { // ohne Beine: schmalste Schicht in der Mitte
         let bw = Infinity;
         for (let y = Math.round(min[1] + size[1] * 0.2); y < neckY; y++) { const l = layers.get(y); if (!l) continue; const e = extent(l, 0); if (e[1] - e[0] < bw) { bw = e[1] - e[0]; [tx0, tx1] = e; } }
       }
+      if (tpose) [tx0, tx1] = tpose.pit; // Schultergelenk über der Achsel
       const headKeys = above.filter((k) => P.get(k)[1] > neckY);
       if (headKeys.length) {
         const c = centroid(headKeys);
@@ -305,14 +337,15 @@ export class Rig extends EventTarget {
       const arms = { r: [], l: [] };
       for (const k of above) {
         const p = P.get(k);
-        if (p[1] > neckY) continue;
+        if (p[1] > neckY || (tpose && p[1] < tpose.low)) continue;
         if (p[0] < tx0) arms.r.push(k); else if (p[0] > tx1) arms.l.push(k);
       }
       for (const [side, list] of Object.entries(arms)) {
         if (list.length < 2) continue;
         const [y0, y1] = extent(list, 1), c = centroid(list);
         const sx = side === 'r' ? tx0 : tx1 + 1;
-        const arm = this.addBone(side === 'r' ? 'Arm rechts' : 'Arm links', [sx, y1 + 0.5, c[2]], body);
+        // T-Pose: Gelenk in der Mitte des waagerechten Arms, sonst oben an der Schulter
+        const arm = this.addBone(side === 'r' ? 'Arm rechts' : 'Arm links', [sx, tpose ? c[1] : y1 + 0.5, c[2]], body);
         list.forEach((k) => assign.set(k, arm));
         result.bones++;
       }
