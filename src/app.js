@@ -60,7 +60,7 @@ class App {
       mouse: { camera: 1, zoom: 1, guard: 'normal', ...readJson('voxelforge-mouse') }, // Empfindlichkeit, Schutz vor Versehen
       shapeDepth: 1, hollowShapes: false,
       extrudeSameMat: false, extrudeKeepMat: true,
-      ao: true, showGrid: true, showBounds: true, wireframe: false, ortho: false,
+      ao: true, showGrid: true, showBounds: true, showCenter: true, wireframe: false, ortho: false,
     };
     this.exportOpts = { scale: 1, center: true, zUp: false, bakeAO: true };
     this.activeTab = 'model';
@@ -110,9 +110,13 @@ class App {
     this.symChanged();
     this.status(`Symmetrie ${axis.toUpperCase()} ${this.state.symmetry[axis] ? 'an' : 'aus'}`);
   }
+  /** Spiegelebenen zurück in die Mitte des Arbeitsbereichs (neues oder anderes Projekt) */
+  resetSymCenter() { this.state.symCenter = {}; this.symChanged(); }
   symChanged(save = true) {
     const st = this.state;
-    $$('#sym button').forEach((b) => b.classList.toggle('active', !!st.symmetry[b.dataset.v]));
+    // eigene Spiegelmitte, die nicht mehr im Arbeitsbereich liegt, verwerfen
+    for (const a of ['x', 'y', 'z']) if (st.symCenter?.[a] < 0 || st.symCenter?.[a] > 2 * (this.model.size[a] - 1)) delete st.symCenter[a];
+    $$('#sym button, #sym-pill button').forEach((b) => b.classList.toggle('active', !!st.symmetry[b.dataset.v]));
     const c = st.symCenter || {}, axes = ['x', 'y', 'z'].filter((a) => c[a] !== undefined);
     if ($('#sym-c')) $('#sym-c').textContent = axes.length ? `Modell (${axes.map((a) => `${a.toUpperCase()} ${String(c[a] / 2)}`).join(', ')})` : 'Arbeitsbereich';
     if ($('#sym-show')) $('#sym-show').checked = st.showSymPlanes !== false;
@@ -241,7 +245,7 @@ class App {
         <label class="chk"><input type="checkbox" id="ex-keep" checked> Material der Fläche übernehmen</label>
       </div>
 
-      <div class="panel-head">Symmetrie</div>
+      <div class="panel-head">Spiegeln (Symmetrie)</div>
       <div class="seg multi" id="sym" title="Spiegeln beim Bauen, Malen und Radieren (Alt+X / Alt+Y / Alt+Z)"><button data-v="x">X</button><button data-v="y">Y</button><button data-v="z">Z</button></div>
       <div class="row sym-row"><span class="mini muted">Mitte:</span> <span class="mini" id="sym-c">Arbeitsbereich</span>
         <button class="btn small" id="sym-model" title="Spiegelebenen durch die Mitte des Modells legen">Auf Modell</button>
@@ -252,6 +256,7 @@ class App {
       <div class="panel-head">Ansicht</div>
       <label class="chk"><input type="checkbox" id="v-grid" checked> Raster</label>
       <label class="chk"><input type="checkbox" id="v-bounds" checked> Arbeitsbereich</label>
+      <label class="chk"><input type="checkbox" id="v-center" checked> Mittelpunkt markieren</label>
       <label class="chk"><input type="checkbox" id="v-ao" checked> Ambient Occlusion</label>
       <label class="chk"><input type="checkbox" id="v-wire"> Drahtgitter</label>
       <label class="chk"><input type="checkbox" id="v-ortho"> Orthografisch</label>
@@ -311,7 +316,7 @@ class App {
     $('#shape-hollow').addEventListener('change', (e) => (this.state.hollowShapes = e.target.checked));
     $('#ex-same').addEventListener('change', (e) => (this.state.extrudeSameMat = e.target.checked));
     $('#ex-keep').addEventListener('change', (e) => (this.state.extrudeKeepMat = e.target.checked));
-    $$('#sym button').forEach((b) => b.addEventListener('click', () => this.toggleSym(b.dataset.v)));
+    $$('#sym button, #sym-pill button').forEach((b) => b.addEventListener('click', () => { this.toggleSym(b.dataset.v); b.blur(); }));
     $('#sym-model').addEventListener('click', () => {
       const b = this.model.bounds();
       if (!b) return this.toast('Das Modell ist leer', 'info');
@@ -319,7 +324,7 @@ class App {
       this.symChanged();
       this.toast('Spiegelebenen liegen jetzt in der Modellmitte', 'ok');
     });
-    $('#sym-reset').addEventListener('click', () => { this.state.symCenter = {}; this.symChanged(); });
+    $('#sym-reset').addEventListener('click', () => this.resetSymCenter());
     $('#sym-show').addEventListener('change', (e) => { this.state.showSymPlanes = e.target.checked; this.symChanged(); });
     $('#sym-ai').addEventListener('change', (e) => { this.state.symAI = e.target.checked; this.symChanged(); });
     try {
@@ -328,7 +333,7 @@ class App {
     } catch { /* ignorieren */ }
     setTimeout(() => this.symChanged(false), 0);
     const vt = (id, prop, after) => $(id).addEventListener('change', (e) => { this.state[prop] = e.target.checked; after?.(); this.viewport.applyViewOptions(); });
-    vt('#v-grid', 'showGrid'); vt('#v-bounds', 'showBounds'); vt('#v-ao', 'ao'); vt('#v-wire', 'wireframe');
+    vt('#v-grid', 'showGrid'); vt('#v-bounds', 'showBounds'); vt('#v-center', 'showCenter'); vt('#v-ao', 'ao'); vt('#v-wire', 'wireframe');
     vt('#v-ortho', 'ortho', () => this.viewport.setOrtho(this.state.ortho));
 
     const renderGen = () => {
@@ -355,6 +360,7 @@ class App {
       const s = { x: +$('#sz-x').value, y: +$('#sz-y').value, z: +$('#sz-z').value };
       if (Object.values(s).some((v) => !(v >= 1 && v <= 256))) return this.toast('Größe muss zwischen 1 und 256 liegen', 'error');
       this.model.size = s;
+      this.symChanged();
       this.viewport.rebuildHelpers();
       this.viewport.frame(true);
       this.updateCount();
@@ -674,7 +680,7 @@ class App {
     if (this.refs) this.refs.deserialize(data.references); else this._pendingRefs = data.references;
     this.projectName = data.name || 'Unbenannt';
     $('#project-name') && ($('#project-name').value = this.projectName);
-    if (this.viewport) { this.viewport.rebuildHelpers(); this.viewport.frame(); this.updateSizeInputs(); }
+    if (this.viewport) { this.resetSymCenter(); this.viewport.rebuildHelpers(); this.viewport.frame(); this.updateSizeInputs(); }
     this.state.material = 0;
     this.selectMaterial?.(0);
   }
@@ -750,6 +756,7 @@ class App {
     this.refs?.clear();
     this.projectName = human ? 'Figur' : 'Unbenannt';
     $('#project-name').value = this.projectName;
+    this.resetSymCenter();
     this.viewport.rebuildHelpers();
     this.viewport.frame(true);
     if (human) { // schräg von vorne, ganze Figur im Bild
@@ -884,7 +891,7 @@ class App {
       map.set(key(x, y, z), matOf(v));
     }
     this.model.size = size;
-    if (replace) this.paint.clear();
+    if (replace) { this.paint.clear(); this.resetSymCenter(); }
     this.model.replaceAll(map, `Import ${name}`);
     this.viewport.rebuildHelpers(); this.viewport.frame(); this.updateSizeInputs();
     this.renderMaterials();
@@ -922,6 +929,7 @@ class App {
       const p = lie ? [x, d, res.height - 1 - y] : [x, y, oz + d];
       map.set(key(...p), matFor.get(h));
     }
+    this.resetSymCenter();
     this.model.replaceAll(map, 'Bild-Import');
     this.viewport.rebuildHelpers(); this.viewport.frame(); this.updateSizeInputs();
     this.toast(`${res.voxels.length * depth} Voxel aus Bild erzeugt`, 'ok');

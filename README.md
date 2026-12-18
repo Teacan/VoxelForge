@@ -76,8 +76,10 @@ Im Textur-Editor unter „Ganzes Modell“ (oder rechts „✨ Textur aus Modell
 ## Maus
 Ein Klick setzt oder entfernt genau einen Block, ein Strich mit dem Radierer trägt nur die sichtbare Schicht ab. Unter Datei → Einstellungen → Maus: Kamera-Tempo, Zoom-Tempo und „Schutz vor Versehen“ (ignoriert zu schnelle Doppelklicks auf dieselbe Stelle und Zittern beim Klicken).
 
-## Symmetrie
-Rechts unter „Symmetrie“ die Achsen X/Y/Z einschalten (oder Alt+X / Alt+Y / Alt+Z): Zeichnen, Radieren, Malen und Formen werden gespiegelt. Farbige Spiegelebenen zeigen, wo gespiegelt wird (abschaltbar). „Auf Modell“ legt die Ebenen durch die Mitte des Modells, „Mitte“ zurück in die Mitte des Arbeitsbereichs. Mit „Auch die KI baut gespiegelt“ gilt die Symmetrie auch für den KI-Assistenten. Die Einstellung bleibt gespeichert.
+## Spiegeln (Symmetrie)
+Oben links in der Ansicht bei „Spiegeln“ die Achsen X/Y/Z einschalten (oder Alt+X / Alt+Y / Alt+Z, oder rechts im Panel): Zeichnen, Radieren, Malen und Formen werden exakt gespiegelt. Schon vor dem Klick zeigt eine Vorschau, wo die Gegenstücke landen. Farbige Spiegelebenen zeigen, wo gespiegelt wird (abschaltbar). „Auf Modell“ legt die Ebenen durch die Mitte des Modells, „Mitte“ zurück in die Mitte des Arbeitsbereichs. Mit „Auch die KI baut gespiegelt“ gilt die Symmetrie auch für den KI-Assistenten. Die Einstellung bleibt gespeichert, bei einem neuen oder anderen Projekt liegen die Ebenen wieder in der Mitte des Arbeitsbereichs.
+
+Die Mitte der Arbeitsfläche ist gelb markiert, der Punkt ist auch durch das Modell hindurch zu sehen (abschaltbar unter „Ansicht → Mittelpunkt markieren“ im rechten Panel).
 
 ## KI-Bau-Assistent (lokal)
 Qualität im Kopf des Assistenten: **Schnell** (ein Durchgang), **Gründlich** (feine Details, danach prüft die KI ihr Ergebnis anhand von Ansichten von vorne/rechts/oben und bessert nach) und **Maximal** (zwei Kontrollrunden, mit einem Bildmodell wie `gemma3:12b` auch per Bild der 3D-Ansicht). Angehängte Bilder werden zuerst genau analysiert (Teile, Proportionen, Farben). Fertige Bausteine: Häuser, Figuren und Gegenstände (Schwert, Dolch, Axt, Hammer, Streitkolben, Speer, Stab, Bogen, Schild, Truhe, Fass, Kiste, Tisch, Stuhl, Bett, Fackel, Regal). „✨ Verfeinern“ startet eine weitere Kontrollrunde.

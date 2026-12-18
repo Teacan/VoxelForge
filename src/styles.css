@@ -89,10 +89,18 @@ main { flex: 1; position: relative; min-height: 0; }
 .tl-frame.active { border-color: var(--accent); color: var(--text); box-shadow: 0 0 0 1px var(--accent); }
 .timeline.playing .tl-frame.active { border-color: #4fd18b; box-shadow: 0 0 0 1px #4fd18b; }
 .viewport canvas { display: block; outline: none; }
-.vp-overlay { position: absolute; left: 12px; top: 12px; pointer-events: none; }
+.vp-overlay { position: absolute; left: 12px; top: 12px; pointer-events: none; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .mode-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 20px; background: rgba(16,18,23,.75); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.06); font-size: 12px; }
 .mode-pill .ic { width: 15px; height: 15px; color: var(--accent); }
 .mode-pill span { color: var(--muted); }
+.sym-pill { pointer-events: auto; gap: 4px; padding: 4px 6px 4px 12px; }
+.sym-pill span { margin-right: 4px; }
+.sym-pill button { width: 26px; height: 22px; padding: 0; border: 0; border-radius: 11px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.sym-pill button:hover { background: var(--bg3); color: var(--text); }
+.sym-pill button.active { color: #fff; }
+.sym-pill button.active[data-v="x"] { background: #c9413e; }
+.sym-pill button.active[data-v="y"] { background: #33853f; }
+.sym-pill button.active[data-v="z"] { background: #3a74c4; }
 
 .panel { background: var(--bg1); border-left: 1px solid var(--line); overflow-y: auto; padding: 4px 12px 16px; }
 .panel::-webkit-scrollbar { width: 8px; }

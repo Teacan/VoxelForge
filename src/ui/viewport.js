@@ -67,6 +67,16 @@ export class Viewport {
     this.cursor.add(this.cursorFill);
     this.cursor.visible = false;
     this.scene.add(this.cursor);
+    // Vorschau der Spiegelbilder (höchstens 7 bei drei Achsen), hängt am Cursor
+    const mLine = new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false, transparent: true, opacity: 0.75 });
+    const mFill = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.12, depthWrite: false });
+    this.cursorMirrors = Array.from({ length: 7 }, () => {
+      const g = new THREE.LineSegments(this.cursor.geometry, mLine);
+      g.renderOrder = 10; g.visible = false;
+      g.add(new THREE.Mesh(this.cursorFill.geometry, mFill));
+      this.cursor.add(g);
+      return g;
+    });
 
     this.raycaster = new THREE.Raycaster();
     this.ndc = new THREE.Vector2();
@@ -159,6 +169,8 @@ export class Viewport {
     axis([0, 0, 0], [0, s.y, 0], '#5fc46a');
     this.gridObj = grid;
     this.helpers.add(grid);
+    this.centerObj = this._centerMark(s);
+    this.helpers.add(this.centerObj);
     this.symObj = null; // wurde mit helpers.clear() entfernt
     queueMicrotask(() => this.updateSymPlanes());
 
@@ -185,8 +197,35 @@ export class Viewport {
     this.applyViewOptions();
   }
 
+  /** Mittelpunkt der Arbeitsfläche: mittlere Felder, kleines Kreuz und ein Punkt, der immer gleich groß und auch durchs Modell zu sehen ist */
+  _centerMark(s) {
+    const g = new THREE.Group(), color = '#ffc24d', cx = s.x / 2, cz = s.z / 2;
+    // gerade Breite: die Mitte liegt zwischen zwei Feldern, ungerade: auf einem Feld
+    const w = s.x % 2 ? 1 : 2, d = s.z % 2 ? 1 : 2;
+    const plane = new THREE.PlaneGeometry(Math.min(w, s.x), Math.min(d, s.z));
+    const fill = new THREE.Mesh(plane, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }));
+    const edge = new THREE.LineSegments(new THREE.EdgesGeometry(plane), new THREE.LineBasicMaterial({ color }));
+    for (const o of [fill, edge]) { o.rotation.x = -Math.PI / 2; o.position.set(cx, 0.006, cz); g.add(o); }
+    const ax = Math.min(s.x / 2, w / 2 + Math.max(1, s.x * 0.04)), az = Math.min(s.z / 2, d / 2 + Math.max(1, s.z * 0.04));
+    const cross = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([cx - ax, 0.006, cz, cx + ax, 0.006, cz, cx, 0.006, cz - az, cx, 0.006, cz + az], 3));
+    g.add(new THREE.LineSegments(cross, new THREE.LineBasicMaterial({ color })));
+    if (!this._dotTex) {
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      const x = c.getContext('2d');
+      x.beginPath(); x.arc(32, 32, 30, 0, 7); x.fillStyle = 'rgba(16,18,23,.85)'; x.fill();
+      x.beginPath(); x.arc(32, 32, 21, 0, 7); x.fillStyle = color; x.fill();
+      this._dotTex = new THREE.CanvasTexture(c); this._dotTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const at = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([cx, 0.01, cz], 3));
+    const dot = (opts, order) => { const p = new THREE.Points(at, new THREE.PointsMaterial({ map: this._dotTex, size: 11, sizeAttenuation: false, transparent: true, depthWrite: false, ...opts })); p.renderOrder = order; g.add(p); };
+    dot({ depthTest: false, opacity: 0.45 }, 9); // schwach durch das Modell hindurch
+    dot({ opacity: 1 }, -1); // frei sichtbar: volle Farbe
+    return g;
+  }
+
   applyViewOptions() {
     const st = this.app.state;
+    if (this.centerObj) this.centerObj.visible = st.showCenter !== false;
     if (this.gridObj) this.gridObj.visible = st.showGrid;
     if (this.boundsObj) this.boundsObj.visible = st.showBounds;
     this.materials.forEach((m) => (m.wireframe = st.wireframe));
@@ -403,12 +442,20 @@ export class Viewport {
 
   apply(cells, mode) {
     const m = this.app.state.material;
-    let changed = false;
-    for (const c0 of cells) for (const c of this.symCells(c0)) {
-      if (mode === 'add') { if (!this.model.has(...c)) changed = this.model.set(...c, m) || changed; }
-      else if (mode === 'erase') changed = this.model.set(...c, null) || changed;
-      else if (mode === 'paint') { if (this.model.has(...c)) changed = this.model.set(...c, m) || changed; }
+    let changed = false, outside = 0;
+    for (const c0 of cells) {
+      if (!this.model.inBounds(...c0)) continue; // ohne Original kein Spiegelbild
+      const fresh = !this.model.has(...c0);
+      for (const c of this.symCells(c0)) {
+        // Neu gesetzte Blöcke werden genau gespiegelt, auch wenn drüben schon etwas anderes steht
+        if (mode === 'add') {
+          if (!this.model.inBounds(...c)) outside++;
+          else if (fresh || !this.model.has(...c)) changed = this.model.set(...c, m) || changed;
+        } else if (mode === 'erase') changed = this.model.set(...c, null) || changed;
+        else if (mode === 'paint') { if (this.model.has(...c)) changed = this.model.set(...c, m) || changed; }
+      }
     }
+    this.symOutside = outside;
     return changed;
   }
 
@@ -468,7 +515,10 @@ export class Viewport {
     this.drag = { tool, mode, axis, face, start, end: start, normal: hit.normal, last: start.join(), x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
     this.model.begin();
     if (SHAPE_TOOLS.has(tool)) this._applyShape();
-    else { this.apply([start], mode); this.needsUpdate = true; }
+    else {
+      this.apply([start], mode); this.needsUpdate = true;
+      this.app.status(this.symOutside ? 'Das Spiegelbild liegt außerhalb des Arbeitsbereichs – mit „Mitte“ liegt die Spiegelebene wieder in der Mitte' : '');
+    }
   }
 
   _applyExtrude(layers) {
@@ -581,7 +631,7 @@ export class Viewport {
     const hit = this.pick(e);
     const tool = e.ctrlKey ? 'pick' : this.app.state.tool;
     const mode = ['pick', 'fill', 'extrude'].includes(tool) ? 'paint' : this.effectiveMode(e);
-    this.updateCursor(hit, mode);
+    this.updateCursor(hit, mode, tool !== 'pick');
     if (hit) {
       const v = hit.voxel || hit.add;
       const m = hit.voxel ? this.model.get(...hit.voxel) : undefined;
@@ -891,7 +941,7 @@ export class Viewport {
     this.app.scheduleAutosave();
   }
 
-  updateCursor(hit, mode) {
+  updateCursor(hit, mode, mirror = true) {
     if (!hit) { this.cursor.visible = false; return; }
     const c = mode === 'add' ? hit.add : hit.voxel;
     if (!c) { this.cursor.visible = false; return; }
@@ -900,6 +950,16 @@ export class Viewport {
     const col = mode === 'add' ? '#7dffa8' : mode === 'erase' ? '#ff6b6b' : '#7fc8ff';
     this.cursor.material.color.set(col);
     this.cursorFill.material.color.set(col);
+    // Gegenstücke an den Spiegelebenen zeigen
+    const st = this.app.state;
+    if (st.tool === 'rig' || (st.tool === 'brush' && (st.brushMode === 'fill' || st.brushMode === 'pick'))) mirror = false;
+    const twins = mirror ? this.symCells(c).slice(1).filter((p) => this.model.inBounds(...p) && (mode === 'add' || this.drag || this.model.has(...p))) : [];
+    this.cursorMirrors.forEach((g, i) => {
+      g.visible = i < twins.length;
+      if (g.visible) g.position.set(twins[i][0] - c[0], twins[i][1] - c[1], twins[i][2] - c[2]);
+    });
+    this.cursorMirrors[0].material.color.set(col);
+    this.cursorMirrors[0].children[0].material.color.set(col);
   }
 
   onUp(e) {
@@ -929,7 +989,12 @@ export class Viewport {
 
   screenshot(scale = 1) {
     this.rebuild();
+    // Bild für die KI-Kontrolle: Hilfsmarkierungen gehören nicht zum Modell
+    const hide = [this.centerObj, this.symObj, this.cursor].filter((o) => o?.visible);
+    hide.forEach((o) => (o.visible = false));
     this.renderScene();
-    return this.renderer.domElement.toDataURL('image/png');
+    const url = this.renderer.domElement.toDataURL('image/png');
+    hide.forEach((o) => (o.visible = true));
+    return url;
   }
 }
