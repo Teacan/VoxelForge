@@ -1,6 +1,6 @@
 {
   "name": "voxelforge",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "VoxelForge – 3D Voxel-Editor mit Textur-Malen, Drehteller-Vorschau, Aseprite-Anbindung und vielen Exportformaten",
   "main": "electron/main.js",
   "scripts": {
