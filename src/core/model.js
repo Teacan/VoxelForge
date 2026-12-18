@@ -50,6 +50,12 @@ export class VoxelModel extends EventTarget {
 
   begin() { if (!this.batch) this.batch = new Map(); }
 
+  /** War die Zelle zu Beginn der laufenden Änderung belegt? */
+  hadBefore(x, y, z) {
+    const k = key(x, y, z);
+    return this.batch?.has(k) ? this.batch.get(k) !== undefined : this.voxels.has(k);
+  }
+
   // m === undefined/null => löschen
   set(x, y, z, m) {
     if (!this.inBounds(x, y, z)) return false;

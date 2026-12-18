@@ -6,12 +6,16 @@ import { buildGeometry, FACES } from '../core/mesher.js';
 import { FacePaint } from '../core/facepaint.js';
 import { faceCoords, voxelAt } from '../core/uvmap.js';
 import { hexToRgb, rgbToHex } from '../core/materials.js';
-import { floodSame, planeRegion, boxCells, lineCells, ellipsoidCells } from '../core/ops.js';
+import { floodSame, planeRegion, boxCells, lineCells, ellipsoidCells, raycastCells } from '../core/ops.js';
 import { unkey } from '../core/model.js';
 
 const CHUNK_BITS = 4; // Blöcke von 16³
 
 const SHAPE_TOOLS = new Set(['box', 'line', 'sphere']);
+const EDIT_TOOLS = new Set(['place', 'erase', 'extrude', ...SHAPE_TOOLS]); // ein Klick zu viel ändert die Form
+
+// Schutz vor Versehen: ms = Sperre für den nächsten Klick auf dieselbe Stelle, px = Weg, ab dem ein Klick zum Ziehen wird
+const CLICK_GUARD = { off: { ms: 0, px: 0 }, normal: { ms: 200, px: 5 }, strong: { ms: 400, px: 10 } };
 
 export class Viewport {
   constructor(container, app) {
@@ -81,6 +85,7 @@ export class Viewport {
     el.addEventListener('pointerdown', (e) => this.onDown(e));
     el.addEventListener('pointermove', (e) => this.onMove(e));
     el.addEventListener('pointerup', (e) => this.onUp(e));
+    el.addEventListener('pointercancel', (e) => this.onUp(e));
     el.addEventListener('pointerleave', () => { this.cursor.visible = false; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -101,9 +106,18 @@ export class Viewport {
     c.dampingFactor = 0.12;
     c.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
     c.zoomToCursor = true;
+    this.applyMouse();
     if (target) c.target.copy(target);
     this.viewHelper = new ViewHelper(this.camera, this.renderer.domElement);
     this.viewHelper.center = c.target;
+  }
+
+  // Maus-Empfindlichkeit aus den Einstellungen (100 % = ruhige Grundwerte)
+  applyMouse() {
+    const m = this.app.state.mouse, c = this.controls;
+    c.rotateSpeed = 0.6 * m.camera;
+    c.panSpeed = 0.8 * m.camera;
+    c.zoomSpeed = 0.7 * m.zoom;
   }
 
   setOrtho(on) {
@@ -318,13 +332,23 @@ export class Viewport {
     return null;
   }
 
-  // Strahl mit Ebene (Achse a, Zellen-Koordinate) schneiden
-  pickOnPlane(e, axis, coord) {
+  // Treffer gegen den Stand VOR dem laufenden Strich: gerade gelöschte Blöcke verdecken weiterhin,
+  // was hinter ihnen liegt. So trägt ein Strich nur die sichtbare Schicht ab.
+  pickStroke(x, y) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.ndc.set(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    return raycastCells(origin.toArray(), direction.toArray(), this.model.size, (a, b, c) => this.model.hadBefore(a, b, c));
+  }
+
+  // Strahl mit der angeklickten Fläche schneiden: Achse, Zellen-Koordinate, Lage der Fläche auf der Achse
+  pickOnPlane(e, axis, coord, face) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const n = new THREE.Vector3(); n.setComponent(axis, 1);
-    const plane = new THREE.Plane(n, -(coord + 0.5));
+    const plane = new THREE.Plane(n, -face);
     const p = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(plane, p)) return null;
     const c = [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)];
@@ -403,6 +427,12 @@ export class Viewport {
     const hit = this.pick(e);
     if (!hit) return;
     const st = this.app.state;
+    // Zu schneller zweiter Klick auf dieselbe Stelle (prellende Taste, versehentlicher Doppelklick)
+    const guard = CLICK_GUARD[st.mouse.guard], lp = this._lastPress;
+    if (EDIT_TOOLS.has(st.tool) && !e.ctrlKey) {
+      if (lp && e.timeStamp - lp.t < guard.ms && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) < 8) return;
+      this._lastPress = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    }
     if (st.tool === 'brush') { this.renderer.domElement.setPointerCapture(e.pointerId); if (st.brushUnit === 'pixel') this.brushDown(hit, e); else this.voxelDown(hit, e); return; }
     if (st.tool === 'rig') { this.renderer.domElement.setPointerCapture(e.pointerId); this.app.rigUI?.onDown(hit, e); return; }
     const tool = e.ctrlKey ? 'pick' : st.tool;
@@ -433,7 +463,9 @@ export class Viewport {
     const axis = hit.normal[0] ? 0 : hit.normal[1] ? 1 : 2;
     const start = mode === 'add' ? hit.add : (hit.voxel || hit.add);
     if (mode !== 'add' && !hit.voxel) return;
-    this.drag = { tool, mode, axis, start, end: start, normal: hit.normal, last: start.join() };
+    // Ebene der angeklickten Fläche – sonst springt die Zelle bei schrägem Blick schon beim Antippen
+    const face = mode === 'add' ? start[axis] + (hit.normal[axis] > 0 ? 0 : 1) : start[axis] + (hit.normal[axis] > 0 ? 1 : 0);
+    this.drag = { tool, mode, axis, face, start, end: start, normal: hit.normal, last: start.join(), x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
     this.model.begin();
     if (SHAPE_TOOLS.has(tool)) this._applyShape();
     else { this.apply([start], mode); this.needsUpdate = true; }
@@ -499,24 +531,31 @@ export class Viewport {
   }
 
   onMove(e) {
+    // Loslassen verpasst (Fensterwechsel o. Ä.): Strich beenden, nicht beim Überfahren weiterarbeiten
+    if (!(e.buttons & 1) && (this.drag || this.stroke || this.vstroke || this.app.rigUI?.dragging)) this.onUp(e);
     if (this.app.state.tool === 'brush') { if (this.app.state.brushUnit === 'pixel') this.brushMove(e); else this.voxelMove(e); return; }
     if (this.app.state.tool === 'rig') { this.app.rigUI?.onMove(e); return; }
     const d = this.drag;
     if (d) {
       if (d.tool === 'extrude') {
-        const layers = Math.round((d.startY - e.clientY) / 18) + (d.push ? -1 : 1);
+        const layers = Math.trunc((d.startY - e.clientY) / 20) + (d.push ? -1 : 1);
         if (layers !== d.layers && layers !== 0) this._applyExtrude(layers);
         return;
       }
+      // Kleines Zittern beim Klicken ist noch kein Ziehen
+      if (!d.moved) {
+        if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < CLICK_GUARD[this.app.state.mouse.guard].px) return;
+        d.moved = true;
+      }
       if (SHAPE_TOOLS.has(d.tool)) {
-        const c = this.pickOnPlane(e, d.axis, d.start[d.axis]);
+        const c = this.pickOnPlane(e, d.axis, d.start[d.axis], d.face);
         if (c && c.join() !== d.end.join()) { d.end = c; this._applyShape(); }
         this.updateCursor(c ? { voxel: c, add: c } : null, d.mode);
         return;
       }
       // Freihand
       if (d.mode === 'add') {
-        const c = this.pickOnPlane(e, d.axis, d.start[d.axis]);
+        const c = this.pickOnPlane(e, d.axis, d.start[d.axis], d.face);
         if (c && c.join() !== d.last) {
           d.last = c.join();
           const lc = lineCells(d.prev || d.start, c);
@@ -525,11 +564,16 @@ export class Viewport {
         }
         this.updateCursor(c ? { add: c } : null, 'add');
       } else {
-        const hit = this.pick(e);
-        if (hit?.voxel && hit.voxel.join() !== d.last) {
+        // Weg seit der letzten Meldung abtasten, damit schnelle Striche keine Lücken lassen
+        const dx = e.clientX - d.x, dy = e.clientY - d.y, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 3));
+        let hit = null;
+        for (let i = 1; i <= n; i++) {
+          hit = this.pickStroke(d.x + (dx * i) / n, d.y + (dy * i) / n);
+          if (!hit || hit.voxel.join() === d.last) continue;
           d.last = hit.voxel.join();
           if (this.apply([hit.voxel], d.mode)) this.needsUpdate = true;
         }
+        d.x = e.clientX; d.y = e.clientY;
         this.updateCursor(hit, d.mode);
       }
       return;

@@ -23,6 +23,7 @@ import { RigPanel } from './ui/rig-panel.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const readJson = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } };
 
 const TOOLS = [
   { id: 'place', name: 'Zeichnen', key: 'B', icon: 'place', hint: 'Klicken/Ziehen setzt Voxel · Shift = löschen' },
@@ -55,6 +56,7 @@ class App {
       symCenter: {}, // eigene Spiegelmitte je Achse (Summe min+max), leer = Mitte des Arbeitsbereichs
       showSymPlanes: true,
       symAI: false,
+      mouse: { camera: 1, zoom: 1, guard: 'normal', ...readJson('voxelforge-mouse') }, // Empfindlichkeit, Schutz vor Versehen
       shapeDepth: 1, hollowShapes: false,
       extrudeSameMat: false, extrudeKeepMat: true,
       ao: true, showGrid: true, showBounds: true, wireframe: false, ortho: false,
@@ -1050,10 +1052,24 @@ class App {
     } else {
       ase = '<h3>Aseprite</h3><p class="mini muted">Im Browser-Modus wird die Live-Sync über die Dateisystem-API (Chrome/Edge) realisiert. Für das automatische Starten von Aseprite: <code>npm start</code> (Desktop-App).</p>';
     }
-    await this.modal(`<h2>Einstellungen</h2>${ase}
+    const ms = this.state.mouse;
+    await this.modal(`<h2>Einstellungen</h2>
+      <h3>Maus</h3>
+      <label class="tg-row" title="Drehen und Verschieben der Ansicht"><span>Kamera-Tempo</span><input type="range" id="set-m-cam" min="20" max="250" step="5" value="${Math.round(ms.camera * 100)}"><b id="set-m-cam-v"></b></label>
+      <label class="tg-row" title="Zoomen mit dem Mausrad"><span>Zoom-Tempo</span><input type="range" id="set-m-zoom" min="20" max="250" step="5" value="${Math.round(ms.zoom * 100)}"><b id="set-m-zoom-v"></b></label>
+      <label class="mini">Schutz vor Versehen <select id="set-m-guard">${[['off', 'Aus'], ['normal', 'Normal'], ['strong', 'Stark']].map(([k, v]) => `<option value="${k}" ${k === ms.guard ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <p class="mini muted">Ignoriert zu schnelle Doppelklicks auf dieselbe Stelle und kleines Zittern beim Klicken. Zum sehr schnellen Stapeln „Aus“ wählen.</p>${ase}
       <h3>KI-Assistent</h3><p class="mini muted">Lokale KI über Ollama oder LM Studio.</p><button class="btn small" id="set-ai">KI-Einstellungen…</button>
       <h3>Autospeichern</h3><p class="mini muted">Das Projekt wird automatisch lokal zwischengespeichert und beim nächsten Start wiederhergestellt.</p>
       <button class="btn small" id="set-clear-as">Zwischenspeicher leeren</button>`, ['Schließen'], (m) => {
+      const mouse = () => {
+        ms.camera = $('#set-m-cam', m).value / 100; ms.zoom = $('#set-m-zoom', m).value / 100; ms.guard = $('#set-m-guard', m).value;
+        $('#set-m-cam-v', m).textContent = $('#set-m-cam', m).value; $('#set-m-zoom-v', m).textContent = $('#set-m-zoom', m).value;
+        this.viewport.applyMouse();
+        localStorage.setItem('voxelforge-mouse', JSON.stringify(ms));
+      };
+      ['#set-m-cam', '#set-m-zoom', '#set-m-guard'].forEach((id) => $(id, m).addEventListener('input', mouse));
+      $('#set-m-cam-v', m).textContent = $('#set-m-cam', m).value; $('#set-m-zoom-v', m).textContent = $('#set-m-zoom', m).value;
       $('#set-ase-pick', m)?.addEventListener('click', async () => { const p = await native.pickAseprite(); if (p) $('#set-ase').textContent = p; this.textureEditor.updateAseInfo(); });
       $('#set-ai', m).addEventListener('click', () => { this._closeModal?.(0); setTimeout(() => this.assistant.settings(), 50); });
       $('#set-clear-as', m).addEventListener('click', () => { localStorage.removeItem('voxelforge-autosave-v2'); this.toast('Zwischenspeicher geleert', 'ok'); });

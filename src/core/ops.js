@@ -262,3 +262,40 @@ export const transforms = {
     return out;
   },
 };
+
+/**
+ * Strahl durch das Zellengitter: erste Zelle, für die solid(x, y, z) wahr ist.
+ * o/d = Ursprung und Richtung [x, y, z], size = {x, y, z}. Liefert { voxel, normal } oder null.
+ */
+export function raycastCells(o, d, size, solid) {
+  const S = [size.x, size.y, size.z];
+  let t0 = 0, t1 = Infinity, axis = -1;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(d[i]) < 1e-12) { if (o[i] < 0 || o[i] >= S[i]) return null; continue; }
+    let a = -o[i] / d[i], b = (S[i] - o[i]) / d[i];
+    if (a > b) [a, b] = [b, a];
+    if (a > t0) { t0 = a; axis = i; }
+    if (b < t1) t1 = b;
+  }
+  if (t0 >= t1) return null;
+  const c = [0, 0, 0], step = [0, 0, 0], next = [0, 0, 0], delta = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    step[i] = d[i] > 0 ? 1 : -1;
+    c[i] = Math.min(S[i] - 1, Math.max(0, Math.floor(o[i] + d[i] * t0)));
+    if (i === axis) c[i] = step[i] > 0 ? 0 : S[i] - 1;
+    const flat = Math.abs(d[i]) < 1e-12;
+    delta[i] = flat ? Infinity : Math.abs(1 / d[i]);
+    next[i] = flat ? Infinity : (c[i] + (step[i] > 0 ? 1 : 0) - o[i]) / d[i];
+  }
+  for (;;) {
+    if (solid(c[0], c[1], c[2])) {
+      const normal = [0, 0, 0];
+      if (axis >= 0) normal[axis] = -step[axis];
+      return { voxel: c, normal };
+    }
+    axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : (next[1] < next[2] ? 1 : 2);
+    c[axis] += step[axis];
+    if (c[axis] < 0 || c[axis] >= S[axis]) return null;
+    next[axis] += delta[axis];
+  }
+}
