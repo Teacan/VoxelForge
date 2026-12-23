@@ -336,15 +336,19 @@ label.row > span { min-width: 34px; text-align: right; }
 .tl-frame.tween.active { opacity: 1; }
 
 /* Rig-Panel */
-.rg-bones { display: flex; flex-direction: column; gap: 2px; margin: 8px 0; max-height: 220px; overflow-y: auto; }
-.rg-bone { display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+.rg-bones { display: flex; flex-direction: column; gap: 1px; margin: 8px 0; max-height: 260px; overflow-y: auto; flex-shrink: 0; }
+.rg-bone { display: flex; align-items: center; gap: 7px; padding: 3px 6px; flex-shrink: 0; border-radius: 6px; cursor: pointer; font-size: 12px; }
 .rg-bone:hover { background: var(--bg3); }
 .rg-bone.active { background: var(--bg3); box-shadow: inset 2px 0 0 var(--accent); }
 .rg-bone .nm { flex: 1; }
 .rig-opts .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .rg-sel { margin: 6px 0; }
 .rg-sel input[type=text] { flex: 1; min-width: 0; }
-.rg-ax input[type=range] { flex: 1; }
+.rg-ax input[type=range] { flex: 1; min-width: 0; }
+.rg-ax b { min-width: 12px; font-weight: 600; }
+.rg-more { margin: 10px 0; }
+.rg-more summary { cursor: pointer; color: var(--muted); }
+#rg-modebox { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
 .rg-ax input[type=number] { width: 52px; }
 .rg-tween { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
 .rg-tween input { width: 48px; }

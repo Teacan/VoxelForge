@@ -18,7 +18,7 @@ const AO_CURVE = [0.42, 0.62, 0.8, 1];
 
 /**
  * @param voxels Map key->material
- * @param opts { ao, aoStrength, transparent:Set<matIndex>, faceColor:(m,kind)=>[r,g,b]|null, center:[x,y,z] }
+ * @param opts { ao, aoStrength, transparent:Set<matIndex>, faceColor:(m,kind)=>[r,g,b]|null, center:[x,y,z], separate:(k1,k2)=>bool }
  * @returns BufferGeometry mit Gruppen (materialIndex = m*3 + kind, bemalte Flächen: paintBase + m)
  */
 export function buildGeometry(voxels, opts = {}) {
@@ -56,8 +56,9 @@ export function buildGeometry(voxels, opts = {}) {
       const nx = x + f.n[0], ny = y + f.n[1], nz = z + f.n[2];
       const nm = voxels.get(key(nx, ny, nz));
       if (nm !== undefined) {
-        if (!transparent.has(nm)) continue; // Nachbar fest => verdeckt
-        if (selfTransparent && nm === m) continue; // gleiches Glas => innen weglassen
+        const apart = opts.separate && opts.separate(k, key(nx, ny, nz)); // Teile, die sich später trennen
+        if (!transparent.has(nm) && !apart) continue; // Nachbar fest => verdeckt
+        if (selfTransparent && nm === m && !apart) continue; // gleiches Glas => innen weglassen
       }
       const slot = paint ? paint.slotOf(k * 6 + fi) : undefined;
       const uvr = slot !== undefined ? paint.uvRect(slot) : null;

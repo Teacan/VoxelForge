@@ -8,6 +8,7 @@ import { buildGeometry } from './mesher.js';
 import { key, unkey } from './model.js';
 import { FACE, makeCanvas, rgbToHex } from './materials.js';
 import { canvasToBytes } from './platform.js';
+import { exportRigGLB } from './rig-export.js';
 
 // ---------- Hilfen ----------
 function exportCenter(model, opts) {
@@ -101,6 +102,7 @@ const slug = (s) => (s || 'modell').toLowerCase().replace(/[^a-z0-9äöüß_-]+/
 // ---------- Exporter-Tabelle ----------
 export const EXPORTERS = [
   { id: 'glb', group: '3D-Modelle', name: 'glTF Binary (.glb)', desc: 'Standard für Game-Engines (Unity, Godot, Unreal), Blender, Web. Texturen & Materialien eingebettet.', ext: 'glb' },
+  { id: 'rigglb', group: '3D-Modelle', name: 'GLB mit Skelett und Animation', desc: 'Figur mit Knochen aus dem Rig-Werkzeug (Taste K). Posen der Zeitleiste werden zur Animation. Für Godot, Unity, Unreal, Blender.', ext: 'glb' },
   { id: 'gltf', group: '3D-Modelle', name: 'glTF (.gltf)', desc: 'Wie GLB, als lesbares JSON mit eingebetteten Daten.', ext: 'gltf' },
   { id: 'obj', group: '3D-Modelle', name: 'Wavefront OBJ + MTL + PNG', desc: 'Universell: Blender, Blockbench, Maya, 3ds Max, Cinema 4D. Textur-Atlas als PNG.', ext: 'obj' },
   { id: 'usdz', group: '3D-Modelle', name: 'USDZ (.usdz)', desc: 'Apple AR Quick Look, Reality Composer, Pixar USD.', ext: 'usdz' },
@@ -135,6 +137,7 @@ export async function runExport(id, ctx, opts) {
       const res = await new GLTFExporter().parseAsync(scene, { binary: id === 'glb', onlyVisible: true, maxTextureSize: 4096 });
       return [{ name: `{name}.${id}`, data: id === 'glb' ? new Uint8Array(res) : JSON.stringify(res, null, 1) }];
     }
+    case 'rigglb': return [{ name: '{name}.glb', data: await exportRigGLB(ctx, opts) }];
     case 'obj': {
       const geo = exportGeometry(model, lib, opts);
       const { atlas } = buildAtlas(lib, geo, paint);

@@ -33,7 +33,7 @@ Neues Release veröffentlichen: Version in `package.json` erhöhen, `npm run dis
 | **Modellieren** | Zeichnen, Radieren, Bemalen, Füllen, Pipette, Box, Linie, Kugel, Extrudieren · Symmetrie X/Y/Z · Generatoren (Würfel, Kugel, Zylinder, Kegel, Pyramide, Torus, Landschaft, Baum) · Spiegeln/Drehen/Verschieben/Aushöhlen/×2/÷2 · Materialien mit Rauheit, Metall, Leuchten, Transparenz |
 | **Texturen** | Pixel-Editor (Stift, Radierer, Füllen, Pipette, Linie, Rechteck, Schattieren, Dither, Pinselgröße, Spiegel-Malen, Kachel-Vorschau) · getrennte Texturen für Oben/Seiten/Unten · 10 Muster-Vorlagen · 3D-Würfel, auf den man direkt malen kann · **Aseprite Live-Sync** |
 | **Vorschau** | Drehteller mit Geschwindigkeit, Richtung, Blickhöhe, Perspektive/Isometrisch, 6 Licht-Stimmungen, Podest, Schatten · Screenshot bis 4096 px, Sprite-Sheet aus N Winkeln, animiertes GIF, WebM-Video |
-| **Export** | GLB, glTF, OBJ+MTL+PNG, USDZ, PLY, STL, MagicaVoxel .vox, Minecraft .schem, .mcfunction, JSON, CSV, Textur-Atlas, Sprite-Stack, Einzeltexturen · Skalierung, Zentrieren, Z-oben, AO backen |
+| **Export** | GLB, glTF, OBJ+MTL+PNG, USDZ, PLY, STL, MagicaVoxel .vox, Minecraft .schem, .mcfunction, JSON, CSV, GLB mit Skelett und Animation, Textur-Atlas, Sprite-Stack, Einzeltexturen · Skalierung, Zentrieren, Z-oben, AO backen |
 
 Importe: VoxelForge-Projekt (`.vxf`), MagicaVoxel (`.vox`), Pixel-Art-Bild → Voxel, Aseprite-Datei → Voxel.
 
@@ -68,7 +68,20 @@ Im Import-Dialog wählst du: Modell ersetzen oder hinzufügen, und ob die Farben
 Größere Modelle als 256 werden automatisch verkleinert. Selbsttest aller Leser: `tests/import-test.js`.
 
 ## Vorlage: Mensch in T-Pose
-**Neues Projekt → Mensch (T-Pose)** startet mit einer anatomischen Grundfigur für eigene Charaktere. Wählbar sind Körperbau (männlich, neutral, weiblich) und Höhe (32, 64, 96 oder 128 Voxel), der Arbeitsbereich passt sich an. Die Figur ist exakt symmetrisch, blickt nach vorne und besteht aus einem Material „Haut“. Ab 96 Voxeln hat sie einzelne Finger. Auto-Rig erkennt Körper, Kopf, Arme und Beine direkt.
+**Neues Projekt → Mensch (T-Pose)** startet mit einer anatomischen Grundfigur für eigene Charaktere. Wählbar sind Körperbau (männlich, neutral, weiblich) und Höhe (32, 64, 96 oder 128 Voxel), der Arbeitsbereich passt sich an. Die Figur ist exakt symmetrisch, blickt nach vorne und besteht aus einem Material „Haut“. Ab 96 Voxeln hat sie einzelne Finger. Das Rig-Werkzeug erkennt sie direkt, samt Ellbogen, Knien und Fingern.
+
+## Rigging und Posen (Werkzeug K, ohne KI)
+**Skelett erstellen** erkennt Figuren und Vierbeiner und setzt alle Gelenke: Hals, Schultern, Ellbogen, Handgelenke, Finger, Hüfte, Knie, Füße und Zehen, bei Tieren Beine mit Pfoten und Schwanzglieder. Einzelne Finger gibt es, wenn sie auch im Modell getrennt sind. Drei Modi:
+
+- **Posieren:** Körperteil anfassen und ziehen oder an den farbigen Ringen drehen (Umschalt = 15°-Schritte), dazu Regler mit genauen Werten. „Faust“ beugt alle Finger einer Hand. „Linke und rechte Seite gleich bewegen“ spiegelt jede Drehung. Vorlagen: Stehen, Sitzen, Hocke, Deckung, Laufen und Winken, bei Tieren Laufen und Schwanzwedeln.
+- **Gelenke:** Gelenk verschieben, löschen oder per Klick auf die Figur ein neues einfügen. So lässt sich auch ein Skelett ganz von Hand bauen, auf Wunsch beide Seiten gleichzeitig.
+- **Zuweisen:** mit dem Pinsel festlegen, welche Voxel zu welchem Knochen gehören (auch durch das Modell hindurch oder das ganze verbundene Teil).
+
+Animieren: Pose einstellen, neuen Frame anlegen, nächste Pose einstellen, **Zwischenframes berechnen**. „Gelenke beim Beugen auffüllen“ schließt Lücken an Knien und Ellbogen. Strg+Z und Strg+Y gelten im Rig-Werkzeug für Skelett und Posen.
+
+**Export → GLB mit Skelett und Animation** (oder „GLB mit Skelett“ im Rig-Panel) schreibt Knochen, Gewichte und die Zeitleiste als Animation, für Godot, Unity, Unreal und Blender. Menschliche Figuren bekommen übliche Humanoid-Namen (`Hips`, `LeftUpperArm`, `LeftIndexProximal` …).
+
+Die **KI-Animation** im selben Panel ist ein optionaler Zusatz: „lass ihn eine Kniebeuge machen“ erzeugt Keyframes, die sich normal weiterbearbeiten lassen.
 
 ## Textur aus dem Modell generieren
 Im Textur-Editor unter „Ganzes Modell“ (oder rechts „✨ Textur aus Modell generieren…“): berechnet für alle sichtbaren Flächen eine Grundtextur aus der Materialfarbe mit Schatten in Ecken und Kehlen (AO), hellen Kanten oder dunkler Umrisslinie, Rauschen, Block-Unterschieden und optional eingebackenem Licht. Vorlagen: Weich, Pixel, Verwittert, Eingebacken. Das Ergebnis ist normale Bemalung – weitermalen in der Map oder am Modell, Export mit Textur (GLB/OBJ), Rückgängig mit Strg+Z. „Malvorlage (PNG)“ speichert die Map mit Blockraster und Umrissen der Teile zum Malen in Aseprite oder Photoshop.
@@ -96,7 +109,7 @@ Einrichtung mit **Ollama**:
 
 In der Desktop-App laufen die Anfragen über den Hauptprozess. Im Browser-Modus muss der Server Anfragen von der Seite erlauben (Ollama: Umgebungsvariable `OLLAMA_ORIGINS`).
 
-Selbsttest: `VF_SMOKE=1 VF_SMOKE_AI=http://localhost:11434 npm start`
+Selbsttest (läuft unsichtbar und beendet sich selbst): `VF_SMOKE=1 VF_SMOKE_AI=http://localhost:11434 npm start`
 
 ## Bild → Voxel
 

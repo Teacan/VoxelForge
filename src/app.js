@@ -39,7 +39,7 @@ const TOOLS = [
   { id: 'extrude', name: 'Extrudieren', key: 'T', icon: 'extrude', hint: 'Fläche klicken & nach oben/unten ziehen · Shift = eindrücken' },
   { sep: true },
   { id: 'brush', name: 'Malen', key: 'M', icon: 'paint', hint: 'Direkt aufs Modell malen · Shift = radieren · Alt/Strg = Farbe aufnehmen' },
-  { id: 'rig', name: 'Rig & Pose', key: 'K', icon: 'bone', hint: 'Knochen wählen/zuweisen, Gelenke setzen, Posen drehen' },
+  { id: 'rig', name: 'Rig & Pose', key: 'K', icon: 'bone', hint: 'Körperteil ziehen oder an den Ringen drehen; Gelenke einfügen und verschieben' },
 ];
 
 class App {
@@ -482,6 +482,7 @@ class App {
     for (const [k, m] of this.model.voxels) { if (m === i) continue; map.set(k, m > i ? m - 1 : m); }
     this.anim.remapMaterials((m) => (m === i ? null : m > i ? m - 1 : m));
     this.rig.remapMaterials((m) => (m === i ? null : m > i ? m - 1 : m));
+    this.rigUI.hist = []; this.rigUI.redoList = []; // alte Stände kennen das Material noch
     this.materials.remove(i);
     this.model.load(map, this.model.size); // Materialindizes ändern sich -> Historie verwerfen
     this.selectMaterial(Math.max(0, i - 1));
@@ -644,7 +645,7 @@ class App {
     const ex = EXPORTERS.find((e) => e.id === id);
     if (btn) btn.disabled = true;
     try {
-      const files = await runExport(id, { model: this.model, materials: this.materials, paint: this.paint, projectName: this.projectName }, this.exportOpts);
+      const files = await runExport(id, { model: this.model, materials: this.materials, paint: this.paint, rig: this.rig, anim: this.anim, projectName: this.projectName }, this.exportOpts);
       let res;
       if (files.length === 1) {
         const ext = files[0].name.split('.').pop();
@@ -984,8 +985,8 @@ class App {
       case 'export-quick': return this.doExport('glb');
       case 'tab-export': return this.showTab('export');
       case 'settings': return this.settings();
-      case 'undo': { const l = m.undo(); this.status(l ? `Rückgängig: ${l}` : 'Nichts rückgängig zu machen'); return; }
-      case 'redo': { const l = m.redo(); this.status(l ? `Wiederholt: ${l}` : 'Nichts zu wiederholen'); return; }
+      case 'undo': { if (this.state.tool === 'rig' && this.rigUI?.handlesUndo) return this.rigUI.undo(); const l = m.undo(); this.status(l ? `Rückgängig: ${l}` : 'Nichts rückgängig zu machen'); return; }
+      case 'redo': { if (this.state.tool === 'rig' && this.rigUI?.handlesRedo) return this.rigUI.redo(); const l = m.redo(); this.status(l ? `Wiederholt: ${l}` : 'Nichts zu wiederholen'); return; }
       case 'center': return this.transform('center');
       case 'hollow': return m.replaceAll(transforms.hollow(m), 'Aushöhlen');
       case 'scale2': return m.replaceAll(transforms.scale2(m), 'Verdoppeln');
@@ -1136,6 +1137,7 @@ class App {
           ${TOOLS.filter((t) => !t.sep).map((t) => row(t.key, `<b>${t.name}</b> – ${t.hint}`)).join('')}
           ${row('Strg+Klick', 'Pipette')}${row('1–9, [ ]', 'Material wählen')}
           ${row('M + Shift / Alt', 'Malen: radieren / Farbe aufnehmen')}
+          ${row('K + Shift', 'Rig: in 15°-Schritten drehen')}
         </table>
         <h3>Texturen</h3><table>
           ${row('B E G I L R D T', 'Stift, Radierer, Füllen, Pipette, Linie, Rechteck, Schattieren, Dither')}

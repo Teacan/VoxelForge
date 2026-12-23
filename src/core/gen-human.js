@@ -196,15 +196,18 @@ export function humanCells({ height = 96, body = 'neutral' } = {}) {
     const step = w + 1, zA = Math.round(zc + 1.5 * step - w / 2);
     [0.041, 0.047, 0.043, 0.033].forEach((len, i) => {
       const z = zA - i * step, zr = lerp(zc - w / 2, z, 0.72);
-      bar(xk - 0.012 * H, zr, xk + 0.004 * H, z, w);
+      if (i) bar(xk - 0.012 * H, zr, xk + 0.004 * H, z, w); else bar(xk - 0.03 * H, z, xk, z, w); // Zeigefinger: Handkante ohne Loch zum Daumen
       bar(xk + 0.004 * H, z, xk + len * H, z, w);
     });
+    // Daumen: schräg nach vorne, dann mit einer Zelle Abstand neben dem Zeigefinger her (bleibt so einzeln beweglich)
+    const zt = zA + w + 1, xm = (h.x + 0.032) * H;
+    bar((h.x + 0.012) * H, zc + 0.014 * H, xm, zt, w);
+    bar(xm, zt, (h.x + 0.062) * H, zt + 0.009 * H, w);
   } else {
     const hw = Math.max(1, Math.round(0.021 * H));
     for (let z = Math.round(zc) - hw; z < Math.round(zc) + hw; z++) bar(xk - 2, z, xk + (Math.abs(z + 0.5 - zc) < hw * 0.6 ? 0.045 : 0.034) * H, z, 1);
+    bar((h.x + 0.016) * H, zc + 0.016 * H, (h.x + 0.05) * H, zc + 0.045 * H, w); // Daumen
   }
-  // Daumen: schräg nach vorne
-  bar((h.x + 0.016) * H, zc + 0.016 * H, (h.x + 0.05) * H, zc + 0.045 * H, w);
 
   // nur zusammenhängende Zellen behalten (keine losen Krümel an Händen und Ohren), dann spiegeln
   const start = [0, Math.round(0.6 * H), 0], seen = new Set([id(0, start[1], 512)]), stack = [start], cells = [];

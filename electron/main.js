@@ -84,10 +84,12 @@ function createWindow() {
     backgroundColor: '#15171c',
     title: 'VoxelForge',
     autoHideMenuBar: true,
+    show: !process.env.VF_SMOKE, // Selbsttest läuft unsichtbar
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: !process.env.VF_SMOKE,
     },
   });
   win.loadURL('app://local/src/index.html');

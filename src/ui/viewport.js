@@ -346,6 +346,7 @@ export class Viewport {
     this.materials.forEach((m) => (m.wireframe = wf));
     this.renderer.autoClear = false;
     this.renderer.clear();
+    this.app.rigUI?.onFrame();
     this.renderScene();
     this.viewHelper.render(this.renderer);
   }
@@ -471,9 +472,10 @@ export class Viewport {
   onDown(e) {
     if (e.button !== 0) return;
     if (this.viewHelper.handleClick(e)) return;
-    const hit = this.pick(e);
+    const hit = this.pick(e), st = this.app.state;
+    // Rig: Gelenke und Drehringe liegen auch neben der Figur
+    if (st.tool === 'rig') { this.renderer.domElement.setPointerCapture(e.pointerId); this.app.rigUI?.onDown(hit, e); return; }
     if (!hit) return;
-    const st = this.app.state;
     // Zu schneller zweiter Klick auf dieselbe Stelle (prellende Taste, versehentlicher Doppelklick)
     const guard = CLICK_GUARD[st.mouse.guard], lp = this._lastPress;
     if (EDIT_TOOLS.has(st.tool) && !e.ctrlKey) {
@@ -481,7 +483,6 @@ export class Viewport {
       this._lastPress = { t: e.timeStamp, x: e.clientX, y: e.clientY };
     }
     if (st.tool === 'brush') { this.renderer.domElement.setPointerCapture(e.pointerId); if (st.brushUnit === 'pixel') this.brushDown(hit, e); else this.voxelDown(hit, e); return; }
-    if (st.tool === 'rig') { this.renderer.domElement.setPointerCapture(e.pointerId); this.app.rigUI?.onDown(hit, e); return; }
     const tool = e.ctrlKey ? 'pick' : st.tool;
     const mode = this.effectiveMode(e);
     this.renderer.domElement.setPointerCapture(e.pointerId);
@@ -990,7 +991,7 @@ export class Viewport {
   screenshot(scale = 1) {
     this.rebuild();
     // Bild für die KI-Kontrolle: Hilfsmarkierungen gehören nicht zum Modell
-    const hide = [this.centerObj, this.symObj, this.cursor].filter((o) => o?.visible);
+    const hide = [this.centerObj, this.symObj, this.cursor, this.app.rigUI?.group].filter((o) => o?.visible);
     hide.forEach((o) => (o.visible = false));
     this.renderScene();
     const url = this.renderer.domElement.toDataURL('image/png');
