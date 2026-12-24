@@ -30,7 +30,7 @@ Neues Release veröffentlichen: Version in `package.json` erhöhen, `npm run dis
 
 | Tab | Inhalt |
 |---|---|
-| **Modellieren** | Zeichnen, Radieren, Bemalen, Füllen, Pipette, Box, Linie, Kugel, Extrudieren · Symmetrie X/Y/Z · Generatoren (Würfel, Kugel, Zylinder, Kegel, Pyramide, Torus, Landschaft, Baum) · Spiegeln/Drehen/Verschieben/Aushöhlen/×2/÷2 · Materialien mit Rauheit, Metall, Leuchten, Transparenz |
+| **Modellieren** | Zeichnen, Radieren, Bemalen (Pinselgröße 1–16), Füllen, Pipette, Box, Linie, Kugel, Extrudieren · Auswählen, Kopieren, Einfügen · Schnittansicht · Symmetrie X/Y/Z · Generatoren (Würfel, Kugel, Zylinder, Kegel, Pyramide, Torus, Landschaft, Baum) · Spiegeln/Drehen/Verschieben/Aushöhlen/×2/÷2 · Materialien mit Rauheit, Metall, Leuchten, Transparenz |
 | **Texturen** | Pixel-Editor (Stift, Radierer, Füllen, Pipette, Linie, Rechteck, Schattieren, Dither, Pinselgröße, Spiegel-Malen, Kachel-Vorschau) · getrennte Texturen für Oben/Seiten/Unten · 10 Muster-Vorlagen · 3D-Würfel, auf den man direkt malen kann · **Aseprite Live-Sync** |
 | **Vorschau** | Drehteller mit Geschwindigkeit, Richtung, Blickhöhe, Perspektive/Isometrisch, 6 Licht-Stimmungen, Podest, Schatten · Screenshot bis 4096 px, Sprite-Sheet aus N Winkeln, animiertes GIF, WebM-Video |
 | **Export** | GLB, glTF, OBJ+MTL+PNG, USDZ, PLY, STL, MagicaVoxel .vox, Minecraft .schem, .mcfunction, JSON, CSV, GLB mit Skelett und Animation, Textur-Atlas, Sprite-Stack, Einzeltexturen · Skalierung, Zentrieren, Z-oben, AO backen |
@@ -47,7 +47,27 @@ Importe: VoxelForge-Projekt (`.vxf`), MagicaVoxel (`.vox`), Pixel-Art-Bild → V
 
 Rechte Maus = drehen · Mittlere Maus = verschieben · Rad = zoomen · `F` einpassen · Num `1/3/7` Ansichten · `Strg+Klick` Pipette · `Shift` beim Zeichnen = löschen · `1–9` Material · `Tab` nächster Tab · `?` Hilfe.
 
-Das Projekt wird automatisch zwischengespeichert und beim nächsten Start wiederhergestellt.
+## Speichern
+`Strg+S` speichert in dieselbe Datei, `Strg+Umschalt+S` fragt nach Ort und Name. Unten links steht, ob es ungespeicherte Änderungen gibt. *Datei → Zuletzt geöffnet…* zeigt die letzten 10 Projekte (nur Desktop-App).
+
+Das Projekt wird außerdem automatisch zwischengespeichert und beim nächsten Start wiederhergestellt. *Datei → Frühere Stände…* holt eine ältere Fassung zurück: VoxelForge legt sie alle 10 Minuten an, wenn sich etwas geändert hat, und bevor ein ungespeichertes Projekt durch ein neues oder anderes ersetzt wird. Es bleiben die letzten 12, nur auf diesem Gerät.
+
+## Auswählen (Werkzeug V)
+Rahmen aufziehen oder klicken, `Umschalt` nimmt dazu, `Alt` nimmt weg. Ein Klick wählt je nach Modus einen Voxel (Rahmen), verbundene Voxel mit demselben Material (Fläche), alles Zusammenhängende (Teil) oder alle Voxel eines Materials (Material). Der Rahmen geht durch das Modell hindurch, mit „nur Sichtbares“ bleibt Verdecktes unberührt.
+
+- **Verschieben:** an der Auswahl oder an den farbigen Pfeilen ziehen, oder mit den Pfeiltasten und `Bild↑`/`Bild↓` (mit `Umschalt` in 8er-Schritten). Was dabei überdeckt wird, kommt zurück, solange die Auswahl weiterwandert.
+- **Kopieren, Ausschneiden, Einfügen, Duplizieren:** `Strg+C`, `Strg+X`, `Strg+V`, `Strg+D`, auch in ein anderes Projekt. Fehlende Materialien werden dort angelegt.
+- **Drehen, Spiegeln, Färben, Löschen** (`Entf`) im Panel rechts. `Strg+A` wählt alles, `Esc` hebt die Auswahl auf.
+
+Pixel-Bemalung wandert mit, auch beim Verschieben, Drehen und Spiegeln des ganzen Modells.
+
+## Pinselgröße und Schnittansicht
+Beim Zeichnen, Radieren und Umfärben ändern `+` und `-` die Pinselgröße (1–16), als Würfel, Kugel oder einlagige Platte.
+
+Oben links in der Ansicht bei „Schnitt“ eine Achse wählen, um das Modell aufzuschneiden und innen zu arbeiten. Der Regler oder `Bild↑`/`Bild↓` bewegt den Schnitt, `⇄` zeigt die andere Seite. „1 Ebene“ zeigt nur eine Schicht, auf der man auch frei zeichnen kann. Ausgeblendete Voxel werden beim Zeichnen nicht verändert, Vorschau und Export zeigen immer das ganze Modell.
+
+## Farben
+**Palette laden** (Ordner-Symbol bei den Materialien) liest `.gpl`, `.pal`, `.hex`, Paint.NET-`.txt` und kleine Farbbilder. **Material ersetzen** tauscht ein Material überall gegen ein anderes, auf Wunsch in allen Frames.
 
 ## Direkt aufs Modell malen (Werkzeug M)
 Umschalter oben im Malen-Panel: **Ganze Voxel** (Standard) färbt komplette Blöcke, die Farbe wird dabei automatisch zu einem Material; Pinselgröße = Anzahl Voxel. **Pixel** malt Details auf die Flächen. Im Pixel-Modus: jede Voxel-Fläche hat eigene Pixel (4–64 px pro Fläche). Pinsel, Radierer (stellt die Materialfarbe wieder her), „Fläche füllen“ und Pipette. Shift = radieren, Alt/Strg = Farbe aufnehmen. Symmetrie X/Y/Z gilt auch beim Malen, Strg+Z macht Striche rückgängig. Die Bemalung wird im Projekt gespeichert und in GLB/glTF, OBJ und USDZ mitexportiert. Voxel-Formate (VOX, Schematic, PLY …) nutzen weiterhin die Materialfarben.

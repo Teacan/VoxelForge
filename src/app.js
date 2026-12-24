@@ -1,5 +1,5 @@
 // VoxelForge – Hauptanwendung
-import { VoxelModel, key } from './core/model.js';
+import { VoxelModel, key, unkey } from './core/model.js';
 import { MaterialLibrary, DEFAULT_MATERIALS, PRESETS, paintPreset, rgbToHex, hexToRgb } from './core/materials.js';
 import { GENERATORS, generate, transforms } from './core/ops.js';
 import { humanCells, humanWorkspace, HUMAN_SKIN } from './core/gen-human.js';
@@ -20,6 +20,10 @@ import { Animation } from './core/animation.js';
 import { Timeline } from './ui/timeline.js';
 import { Rig } from './core/rig.js';
 import { RigPanel } from './ui/rig-panel.js';
+import { Selection } from './ui/selection.js';
+import { shiftBy, mirrorAt, rotateAt, moveCell, boundsOf, fitShift, moveTiles, doubleTiles, allTiles, swapTiles, writeTiles } from './core/moves.js';
+import { listStands, loadStand, addStand, removeStand } from './core/snapshots.js';
+import { readPalette, PALETTE_EXTS } from './core/palette.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -38,6 +42,7 @@ const TOOLS = [
   { id: 'sphere', name: 'Kugel', key: 'O', icon: 'sphere', hint: 'Kugel/Ellipsoid aufziehen' },
   { id: 'extrude', name: 'Extrudieren', key: 'T', icon: 'extrude', hint: 'Fläche klicken & nach oben/unten ziehen · Shift = eindrücken' },
   { sep: true },
+  { id: 'select', name: 'Auswählen', key: 'V', icon: 'select', hint: 'Rahmen ziehen oder klicken · Shift = dazu, Alt = weg · ziehen = verschieben' },
   { id: 'brush', name: 'Malen', key: 'M', icon: 'paint', hint: 'Direkt aufs Modell malen · Shift = radieren · Alt/Strg = Farbe aufnehmen' },
   { id: 'rig', name: 'Rig & Pose', key: 'K', icon: 'bone', hint: 'Körperteil ziehen oder an den Ringen drehen; Gelenke einfügen und verschieben' },
 ];
@@ -59,6 +64,8 @@ class App {
       symAI: false,
       mouse: { camera: 1, zoom: 1, guard: 'normal', ...readJson('voxelforge-mouse') }, // Empfindlichkeit, Schutz vor Versehen
       shapeDepth: 1, hollowShapes: false,
+      buildSize: 1, buildShape: 'cube', // Pinsel für Zeichnen, Radieren, Umfärben
+      slice: { on: false, axis: 1, pos: 0, single: false, flip: false },
       extrudeSameMat: false, extrudeKeepMat: true,
       ao: true, showGrid: true, showBounds: true, showCenter: true, wireframe: false, ortho: false,
     };
@@ -81,6 +88,10 @@ class App {
     if (this._pendingRefs) { this.refs.deserialize(this._pendingRefs); this._pendingRefs = null; }
     this.buildModelPanel();
     this.rigUI = new RigPanel(this, $('#rig-panel'));
+    this.sel = new Selection(this);
+    this.model.onCommit = (changes) => this.dropOldPaint(changes);
+    this.bindSlice();
+    this.bindSelPanel();
     this.refs.render();
     this.bindRefDrop();
     this.assistant = new Assistant(this, $('#viewport'));
@@ -98,9 +109,12 @@ class App {
     this.materials.addEventListener('list', () => this.renderMaterials());
     this.materials.addEventListener('texture', () => this.refreshMatThumbs());
     $('#project-name').value = this.projectName;
-    $('#project-name').addEventListener('change', (e) => { this.projectName = e.target.value || 'Unbenannt'; this.scheduleAutosave(); });
+    $('#project-name').addEventListener('change', (e) => { this.projectName = e.target.value || 'Unbenannt'; this.scheduleAutosave(); this.updateTitle(); });
     this.updateCount();
+    this.updateTitle();
+    this._ready = true;
     window.addEventListener('beforeunload', () => this.autosave());
+    setInterval(() => { if (this.dirty && this._standDirty) this.keepStand('Zwischenstand'); }, 10 * 60000);
     if (native?.updateCheck) setTimeout(() => this.checkUpdates(true), 4000);
   }
 
@@ -144,6 +158,7 @@ class App {
     if (r === 1) { localStorage.setItem('voxelforge-update-skip', info.latest); return; }
     if (r !== 2) return;
     if (!info.canInstall) return native.openExternal(info.page);
+    await this.keepStand('Vor dem Update');
     this.autosave();
     const t = document.createElement('div');
     t.className = 'toast info upd-toast';
@@ -194,7 +209,10 @@ class App {
     $$('.brush-opts').forEach((e) => (e.style.display = id === 'brush' ? '' : 'none'));
     $$('.material-section').forEach((e) => (e.style.display = id === 'brush' || id === 'rig' ? 'none' : ''));
     $$('.rig-opts').forEach((e) => (e.style.display = id === 'rig' ? '' : 'none'));
+    $$('.build-opts').forEach((e) => (e.style.display = ['place', 'erase', 'paint'].includes(id) ? '' : 'none'));
+    $$('.select-opts').forEach((e) => (e.style.display = id === 'select' ? '' : 'none'));
     this.rigUI?.onTool(id);
+    this.sel?.onTool();
   }
 
   // ---------- Rechtes Panel ----------
@@ -223,12 +241,44 @@ class App {
         <div class="mini muted" style="margin-top:6px" id="br-note"></div>
       </div>
 
+      <div class="panel-head select-opts">Auswahl <span class="muted" id="sel-n"></span></div>
+      <div class="select-opts">
+        <div class="seg" id="sel-mode"><button data-v="frame" class="active" title="Rahmen aufziehen, Klick wählt einen Voxel">Rahmen</button><button data-v="same" title="Verbundene Voxel mit demselben Material">Fläche</button><button data-v="part" title="Alles, was zusammenhängt">Teil</button><button data-v="all" title="Alle Voxel mit diesem Material">Material</button></div>
+        <label class="chk" title="Sonst wählt der Rahmen auch, was dahinter und innen liegt"><input type="checkbox" id="sel-vis"> Rahmen: nur Sichtbares</label>
+        <div class="btn-grid three">
+          <button class="btn small" data-sel="copy" title="Strg+C">Kopieren</button>
+          <button class="btn small" data-sel="cut" title="Strg+X">Ausschneiden</button>
+          <button class="btn small" data-sel="paste" title="Strg+V">Einfügen</button>
+          <button class="btn small" data-sel="duplicate" title="Strg+D">Duplizieren</button>
+          <button class="btn small" data-sel="recolor" title="Auswahl mit dem gewählten Material färben">Färben</button>
+          <button class="btn small" data-sel="remove" title="Entf">Löschen</button>
+          <button class="btn small" data-sel="rotate-0">Drehen X</button>
+          <button class="btn small" data-sel="rotate-1">Drehen Y</button>
+          <button class="btn small" data-sel="rotate-2">Drehen Z</button>
+          <button class="btn small" data-sel="mirror-0">Spiegeln X</button>
+          <button class="btn small" data-sel="mirror-1">Spiegeln Y</button>
+          <button class="btn small" data-sel="mirror-2">Spiegeln Z</button>
+          <button class="btn small" data-sel="all" title="Strg+A">Alles</button>
+          <button class="btn small" data-sel="invert">Umkehren</button>
+          <button class="btn small" data-sel="none" title="Esc">Nichts</button>
+        </div>
+        <div class="mini muted">Verschieben: an der Auswahl oder den Pfeilen ziehen, oder Pfeiltasten und Bild↑/Bild↓ (mit Umschalt in 8er-Schritten).</div>
+      </div>
+
+      <div class="panel-head build-opts">Pinsel <span class="muted">Tasten + und −</span></div>
+      <div class="build-opts">
+        <label class="mini row">Größe <input type="range" id="bs-size" min="1" max="16" value="1"><span id="bs-size-v">1</span></label>
+        <div class="seg" id="bs-shape"><button data-v="cube" class="active">Würfel</button><button data-v="ball">Kugel</button><button data-v="flat" title="Nur eine Schicht dick">Platte</button></div>
+      </div>
+
       <div class="panel-head material-section">Materialien <span class="muted" id="mat-count"></span></div>
       <div class="mat-grid material-section" id="mat-grid"></div>
-      <div class="btn-row material-section">
-        <button class="btn small" id="mat-add" title="Neues Material">${icon('plus')} Neu</button>
+      <div class="btn-row mat-btns material-section">
+        <button class="btn small" id="mat-add" title="Neues Material">${icon('plus')}</button>
         <button class="btn small" id="mat-dup" title="Duplizieren">${icon('copy')}</button>
         <button class="btn small" id="mat-del" title="Löschen">${icon('trash')}</button>
+        <button class="btn small" id="mat-pal" title="Palette laden (.gpl, .pal, .hex, Bild)">${icon('open')}</button>
+        <button class="btn small" id="mat-rep" title="Dieses Material überall durch ein anderes ersetzen">${icon('swap')}</button>
         <button class="btn small" id="mat-tex" title="Textur bemalen">${icon('paint')} Textur</button>
       </div>
       <div class="mat-props material-section" id="mat-props"></div>
@@ -245,7 +295,7 @@ class App {
         <label class="chk"><input type="checkbox" id="ex-keep" checked> Material der Fläche übernehmen</label>
       </div>
 
-      <div class="panel-head">Spiegeln (Symmetrie)</div>
+      <div class="panel-head fold" data-fold="sym">Spiegeln (Symmetrie)</div>
       <div class="seg multi" id="sym" title="Spiegeln beim Bauen, Malen und Radieren (Alt+X / Alt+Y / Alt+Z)"><button data-v="x">X</button><button data-v="y">Y</button><button data-v="z">Z</button></div>
       <div class="row sym-row"><span class="mini muted">Mitte:</span> <span class="mini" id="sym-c">Arbeitsbereich</span>
         <button class="btn small" id="sym-model" title="Spiegelebenen durch die Mitte des Modells legen">Auf Modell</button>
@@ -253,7 +303,7 @@ class App {
       <label class="chk"><input type="checkbox" id="sym-show" checked> Spiegelebenen anzeigen</label>
       <label class="chk"><input type="checkbox" id="sym-ai"> Auch die KI baut gespiegelt</label>
 
-      <div class="panel-head">Ansicht</div>
+      <div class="panel-head fold" data-fold="view">Ansicht</div>
       <label class="chk"><input type="checkbox" id="v-grid" checked> Raster</label>
       <label class="chk"><input type="checkbox" id="v-bounds" checked> Arbeitsbereich</label>
       <label class="chk"><input type="checkbox" id="v-center" checked> Mittelpunkt markieren</label>
@@ -261,11 +311,11 @@ class App {
       <label class="chk"><input type="checkbox" id="v-wire"> Drahtgitter</label>
       <label class="chk"><input type="checkbox" id="v-ortho"> Orthografisch</label>
 
-      <div class="panel-head">Referenzbilder <span class="muted" id="ref-count"></span></div>
+      <div class="panel-head fold" data-fold="refs">Referenzbilder <span class="muted" id="ref-count"></span></div>
       <button class="btn small" id="ref-add">${icon('image')} Bild laden (PNG/JPG)</button>
       <div id="ref-list" class="ref-list"></div>
 
-      <div class="panel-head">Generatoren</div>
+      <div class="panel-head fold" data-fold="gen">Generatoren</div>
       <div class="gen-row">
         <select id="gen-type">${Object.entries(GENERATORS).map(([k, g]) => `<option value="${k}">${g.name}</option>`).join('')}</select>
         <button class="btn accent small" id="gen-run">${icon('wand')} Erzeugen</button>
@@ -273,7 +323,7 @@ class App {
       <div id="gen-params" class="gen-params"></div>
       <label class="chk"><input type="checkbox" id="gen-replace"> Modell vorher leeren</label>
 
-      <div class="panel-head">Transformieren</div>
+      <div class="panel-head fold" data-fold="tf">Transformieren</div>
       <div class="btn-grid three">
         <button class="btn small" data-tf="mirror-0">Spiegeln X</button>
         <button class="btn small" data-tf="mirror-1">Spiegeln Y</button>
@@ -292,7 +342,7 @@ class App {
         <button class="btn small" data-tf="shift-z+">Z →</button>
       </div>
 
-      <div class="panel-head">Arbeitsbereich</div>
+      <div class="panel-head fold" data-fold="size">Arbeitsbereich</div>
       <div class="size-row">
         <label>X <input type="number" id="sz-x" min="1" max="256"></label>
         <label>Y <input type="number" id="sz-y" min="1" max="256"></label>
@@ -300,8 +350,14 @@ class App {
         <button class="btn small" id="sz-apply">OK</button>
       </div>`;
 
+    this.foldSections(p);
     this.renderMaterials();
     this.bindBrushPanel();
+    $('#bs-size').addEventListener('input', (e) => this.setBuildSize(+e.target.value));
+    $('#bs-size').addEventListener('change', (e) => e.target.blur());
+    this.segBind('#bs-shape', (v) => (this.state.buildShape = v));
+    $('#mat-pal').addEventListener('click', () => this.loadPalette());
+    $('#mat-rep').addEventListener('click', () => this.replaceMaterial());
     $('#ref-add').addEventListener('click', () => this.refs.addFromFile().catch((e) => this.toast('Bild konnte nicht geladen werden: ' + e.message, 'error')));
     $('#mat-add').addEventListener('click', () => {
       const i = this.materials.add({ color: '#a0a0a0' });
@@ -381,21 +437,195 @@ class App {
   }
 
   transform(id) {
-    const m = this.model;
-    let map, label = 'Transformieren';
-    if (id.startsWith('mirror-')) { map = transforms.mirror(m, +id.slice(-1)); label = 'Spiegeln'; }
-    else if (id.startsWith('rotate-')) { map = transforms.rotate(m, +id.slice(-1)); label = 'Drehen'; }
-    else if (id.startsWith('sym-')) { map = transforms.symmetrize(m, +id.slice(-1)); label = 'Symmetrisieren'; }
-    else if (id === 'center') { map = transforms.center(m); label = 'Zentrieren'; }
-    else if (id.startsWith('shift-')) {
-      const ax = { x: 0, y: 1, z: 2 }[id[6]], d = [0, 0, 0];
-      d[ax] = id[7] === '+' ? 1 : -1;
-      map = transforms.shift(m, d); label = 'Verschieben';
+    const m = this.model, b = m.bounds(), ax = +id.slice(-1), sel = this.sel?.active && this.sel.size ? this.sel : null;
+    if (!b) return;
+    const d = [0, 0, 0];
+    if (id.startsWith('shift-')) d[{ x: 0, y: 1, z: 2 }[id[6]]] = id[7] === '+' ? 1 : -1;
+    // Mit Auswahl wirkt es nur auf sie
+    if (sel && id.startsWith('mirror-')) return sel.mirror(ax);
+    if (sel && id.startsWith('rotate-')) return sel.rotate(ax);
+    if (sel && id.startsWith('shift-')) return sel.shift(d);
+    if (id.startsWith('mirror-')) return this.moveModel(mirrorAt(ax, b.min[ax] + b.max[ax]), 'Spiegeln');
+    if (id.startsWith('rotate-')) return this.moveModel(rotateAt(ax, b.min.map((v, i) => (v + b.max[i]) / 2)), 'Drehen', true);
+    if (id.startsWith('shift-')) return this.moveModel(shiftBy(d), 'Verschieben');
+    if (id === 'center') return this.moveModel(shiftBy([Math.floor((m.size.x - (b.max[0] - b.min[0] + 1)) / 2) - b.min[0], -b.min[1], Math.floor((m.size.z - (b.max[2] - b.min[2] + 1)) / 2) - b.min[2]]), 'Zentrieren');
+    if (id.startsWith('sym-')) {
+      const map = transforms.symmetrize(m, ax), tiles = allTiles(this.paint);
+      if (tiles.size) for (const [t, data] of moveTiles(tiles, mirrorAt(ax, m.size['xyz'[ax]] - 1), this.paint.res)) { const k = Math.floor(t / 6); if (map.has(k) && !m.voxels.has(k)) tiles.set(t, data); }
+      m.replaceAll(map, 'Symmetrisieren', swapTiles(this.paint, tiles));
     }
-    if (map) m.replaceAll(map, label);
+  }
+
+  /** Ganzes Modell samt Bemalung bewegen. fit: in den Arbeitsbereich zurückholen, notfalls vergrößern */
+  moveModel(T, label, fit = false) {
+    const m = this.model;
+    let b = boundsOf(m.voxels.keys());
+    if (fit) {
+      const p = moveCell(T, b.min), q = moveCell(T, b.max);
+      b = { min: p.map((v, i) => Math.min(v, q[i])), max: p.map((v, i) => Math.max(v, q[i])) };
+      this.growTo(b.max.map((v, i) => v - b.min[i] + 1));
+      T = { m: T.m, o: T.o.map((v, i) => v + fitShift(b, m.size)[i]) };
+    }
+    const map = new Map(), before = m.count;
+    for (const [k, v] of m.voxels) { const p = moveCell(T, unkey(k)); if (m.inBounds(...p)) map.set(key(...p), v); }
+    const tiles = this.paint.count ? new Map([...moveTiles(allTiles(this.paint), T, this.paint.res)].filter(([t]) => map.has(Math.floor(t / 6)))) : null;
+    m.replaceAll(map, label, tiles && swapTiles(this.paint, tiles, (t) => this.sel._elsewhere(Math.floor(t / 6))));
+    this.warnLost(before - map.size);
+  }
+
+  /** Neue Voxel starten unbemalt, auch wenn an der Stelle früher ein bemalter stand. Gehört zum selben Rückgängig-Schritt */
+  dropOldPaint(changes) {
+    if (!this.paint.count) return null;
+    const old = new Map(), none = new Map();
+    for (const [k, before, after] of changes) {
+      if (before !== undefined || after === undefined) continue;
+      for (let d = 0; d < 6; d++) { const t = this.paint.get(k * 6 + d); if (t && !this.sel._elsewhere(k)) { old.set(k * 6 + d, new Uint8ClampedArray(t.data)); none.set(k * 6 + d, null); } }
+    }
+    if (!old.size) return null;
+    writeTiles(this.paint, none);
+    return { undo: () => writeTiles(this.paint, old), redo: () => writeTiles(this.paint, none) };
+  }
+
+  warnLost(n) { if (n > 0) this.toast(`${n.toLocaleString('de')} Voxel lagen außerhalb des Arbeitsbereichs und sind weg. Strg+Z holt sie zurück.`, 'info', 5000); }
+
+  /** Arbeitsbereich vergrößern, damit etwas hineinpasst (höchstens 256) */
+  growTo(dims) {
+    const s = this.model.size, n = { x: Math.max(s.x, Math.min(256, dims[0])), y: Math.max(s.y, Math.min(256, dims[1])), z: Math.max(s.z, Math.min(256, dims[2])) };
+    if (n.x === s.x && n.y === s.y && n.z === s.z) return;
+    this.model.size = n;
+    this.updateSizeInputs(); this.symChanged(); this.viewport.rebuildHelpers(); this.updateCount();
+    this.toast(`Arbeitsbereich auf ${n.x} × ${n.y} × ${n.z} vergrößert`, 'info');
+  }
+
+  scaleModel(up) {
+    const m = this.model, b = m.bounds();
+    if (!b) return;
+    const painted = this.paint.count ? allTiles(this.paint) : null;
+    if (up) this.growTo(b.max.map((v) => (v + 1) * 2));
+    const map = up ? transforms.scale2(m) : transforms.halve(m), want = up ? m.count * 8 : 0;
+    const tiles = painted && (up ? new Map([...doubleTiles(painted, this.paint.res)].filter(([t]) => map.has(Math.floor(t / 6)))) : new Map());
+    m.replaceAll(map, up ? 'Verdoppeln' : 'Halbieren', tiles && swapTiles(this.paint, tiles));
+    if (up) this.warnLost(want - map.size); else if (painted) this.toast('Pixel-Bemalung passt nach dem Halbieren nicht mehr und wurde entfernt. Strg+Z holt sie zurück.', 'info', 5000);
+  }
+
+  // ---------- Pinsel, Schnitt, Auswahl ----------
+  setBuildSize(n) {
+    this.state.buildSize = n = Math.max(1, Math.min(16, n));
+    $('#bs-size').value = n; $('#bs-size-v').textContent = n;
+    this.viewport.cursor.visible = false;
+  }
+
+  bindSlice() {
+    const s = this.state.slice, dim = () => this.model.size['xyz'[s.axis]];
+    $$('#slice-pill [data-v]').forEach((b) => b.addEventListener('click', () => {
+      const ax = +b.dataset.v; b.blur();
+      if (s.on && s.axis === ax) s.on = false; else {
+        const bb = this.model.bounds();
+        s.on = true; s.axis = ax;
+        s.pos = bb ? Math.max(0, Math.min(dim() - 1, Math.floor((bb.min[ax] + bb.max[ax]) / 2))) : Math.floor(dim() / 2); // gleich in der Mitte, damit man etwas sieht
+      }
+      this.sliceUI(); this.viewport.sliceChanged();
+    }));
+    $$('#slice-pill [data-x]').forEach((b) => b.addEventListener('click', () => { s[b.dataset.x] = !s[b.dataset.x]; b.blur(); this.sliceUI(); this.viewport.sliceChanged(); }));
+    $('#slice-pos').addEventListener('input', (e) => this.sliceTo(+e.target.value));
+    $('#slice-pos').addEventListener('change', (e) => e.target.blur());
+    this.sliceUI();
+  }
+
+  sliceTo(v) {
+    const s = this.state.slice, from = s.pos, max = this.model.size['xyz'[s.axis]] - 1;
+    s.pos = Math.max(0, Math.min(max, v));
+    if (s.pos === from) return;
+    this.sliceUI(); this.viewport.sliceChanged(from);
+    this.status(`Schnitt ${'XYZ'[s.axis]}: Ebene ${s.pos + 1} von ${max + 1}`);
+  }
+
+  /** Nach neuer Größe: Ebene muss im Arbeitsbereich liegen */
+  fixSlice() { const s = this.state.slice; s.pos = Math.max(0, Math.min(this.model.size['xyz'[s.axis]] - 1, s.pos)); this.sliceUI(); }
+
+  sliceUI() {
+    const s = this.state.slice, max = this.model.size['xyz'[s.axis]];
+    if (!$('#slice-more')) return;
+    $$('#slice-pill [data-v]').forEach((b) => b.classList.toggle('active', s.on && +b.dataset.v === s.axis));
+    $$('#slice-pill [data-x]').forEach((b) => b.classList.toggle('active', !!s[b.dataset.x]));
+    $('#slice-more').hidden = !s.on;
+    $('#slice-pos').max = max - 1; $('#slice-pos').value = s.pos;
+    $('#slice-num').textContent = `${s.pos + 1}/${max}`;
+  }
+
+  bindSelPanel() {
+    this.segBind('#sel-mode', (v) => (this.sel.mode = v));
+    $('#sel-vis').addEventListener('change', (e) => { this.sel.visibleOnly = e.target.checked; e.target.blur(); });
+    $$('[data-sel]').forEach((b) => b.addEventListener('click', () => { b.blur(); const [c, ax] = b.dataset.sel.split('-'); this.sel[c](...(ax ? [+ax] : [])); }));
+    this.updateSelPanel();
+  }
+
+  updateSelPanel() {
+    const n = this.sel?.size || 0;
+    if (!$('#sel-n') || !this.sel) return;
+    const b = n && this.sel.s.box, out = n ? [...this.sel.s.cells.keys()].length - this._selInside() : 0;
+    $('#sel-n').textContent = n ? `${n.toLocaleString('de')} · ${b.max.map((v, i) => v - b.min[i] + 1).join('×')}${out ? ` · ${out} außerhalb` : ''}` : 'nichts ausgewählt';
+    $$('[data-sel]').forEach((x) => (x.disabled = x.dataset.sel === 'paste' ? !this.sel.clip : ['all', 'invert'].includes(x.dataset.sel) ? !this.model.count : !n));
+  }
+
+  _selInside() {
+    const b = this.sel.s.box, z = this.model.size, c = this.sel.s.cells;
+    if (b.min.every((v) => v >= 0) && b.max[0] < z.x && b.max[1] < z.y && b.max[2] < z.z) return c.size;
+    let n = 0; for (const k of c.keys()) if (this.model.inBounds(...unkey(k))) n++;
+    return n;
+  }
+
+  /** Abschnitte im rechten Panel auf- und zuklappen, der Zustand bleibt gespeichert */
+  foldSections(p) {
+    const shut = readJson('voxelforge-fold');
+    $$('.panel-head.fold', p).forEach((h) => {
+      const box = document.createElement('div');
+      box.className = 'fold-body';
+      while (h.nextElementSibling && !h.nextElementSibling.classList.contains('panel-head')) box.append(h.nextElementSibling);
+      h.after(box);
+      const show = () => { h.classList.toggle('shut', !!shut[h.dataset.fold]); box.hidden = !!shut[h.dataset.fold]; };
+      h.addEventListener('click', () => { shut[h.dataset.fold] = !shut[h.dataset.fold]; localStorage.setItem('voxelforge-fold', JSON.stringify(shut)); show(); });
+      show();
+    });
   }
 
   // ---------- Materialien ----------
+  async loadPalette(f) {
+    f = f || (await openFile(PALETTE_EXTS));
+    if (!f) return;
+    try {
+      const cols = await readPalette(f.name, f.bytes), n = this.materials.addColors(cols), full = this.materials.list.length >= 255;
+      this.toast(n ? `${n} Farben aus ${f.name} hinzugefügt${full ? '. Mehr als 255 Materialien gehen nicht' : n < cols.length ? `, ${cols.length - n} gab es schon` : ''}` : 'Alle Farben dieser Palette gibt es schon', n ? 'ok' : 'info', 4000);
+    } catch (e) { this.toast('Palette nicht lesbar: ' + e.message, 'error', 5000); }
+  }
+
+  async replaceMaterial() {
+    const from = this.state.material, a = this.anim, mats = this.materials.list, opt = (i) => mats.map((m, j) => `<option value="${j}" ${j === i ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+    const count = (i, all) => { let n = 0; a.frames.forEach((_, f) => { if (all || f === a.current) for (const v of a.frameVoxels(f).values()) if (v === i) n++; }); return n; };
+    let pick = null;
+    const r = await this.modal(`<h2>Material ersetzen</h2>
+      <label class="mini row">Ersetze <select id="rp-from">${opt(from)}</select></label>
+      <label class="mini row">durch <select id="rp-to">${opt(from ? 0 : Math.min(1, mats.length - 1))}</select></label>
+      ${a.count > 1 ? '<label class="chk"><input type="checkbox" id="rp-all" checked> In allen Frames</label>' : ''}
+      <p class="mini muted" id="rp-n"></p>`, ['Abbrechen', 'Ersetzen'], (m) => {
+      const sync = () => { pick = { from: +$('#rp-from', m).value, to: +$('#rp-to', m).value, all: !!$('#rp-all', m)?.checked }; $('#rp-n', m).textContent = `${count(pick.from, pick.all).toLocaleString('de')} Voxel betroffen`; };
+      m.querySelectorAll('select, input').forEach((x) => x.addEventListener('change', sync)); sync();
+    });
+    if (r !== 1 || pick.from === pick.to) return;
+    const n = count(pick.from, pick.all);
+    this.model.replaceAll(transforms.replace(this.model, pick.from, pick.to), 'Material ersetzen');
+    if (pick.all) a.frames.forEach((f, i) => { // geparkte Frames haben ihren eigenen Rückgängig-Verlauf
+      if (i === a.current || !f.voxels) return;
+      const changes = [];
+      for (const [k, v] of f.voxels) if (v === pick.from) { changes.push([k, v, pick.to]); f.voxels.set(k, pick.to); }
+      if (changes.length) { (f.undo ||= []).push({ label: 'Material ersetzen', changes }); f.redo = []; }
+    });
+    for (const [k, v] of this.rig.rest || []) if (v === pick.from && (pick.all || a.count === 1)) this.rig.rest.set(k, pick.to);
+    if (pick.all) a.changed();
+    this.scheduleAutosave();
+    this.toast(`${n.toLocaleString('de')} Voxel: „${mats[pick.from].name}“ → „${mats[pick.to].name}“`, 'ok');
+  }
+
   renderMaterials() {
     const grid = $('#mat-grid');
     if (!grid) return;
@@ -670,7 +900,8 @@ class App {
   }
 
   async loadProject(data) {
-    if (data.format !== 'voxelforge') throw new Error('Kein VoxelForge-Projekt');
+    if (data?.format !== 'voxelforge' || !Array.isArray(data.voxels) || !Array.isArray(data.materials)) throw new Error('Kein VoxelForge-Projekt');
+    this.sel?.none();
     await this.materials.deserialize(data.materials);
     const map = new Map();
     for (let i = 0; i < data.voxels.length; i += 4) map.set(key(data.voxels[i], data.voxels[i + 1], data.voxels[i + 2]), data.voxels[i + 3]);
@@ -686,19 +917,98 @@ class App {
     this.selectMaterial?.(0);
   }
 
-  async saveProject() {
-    const r = await saveFile(`${this.fileStem()}.vxf`, JSON.stringify(this.serialize()), 'vxf');
-    if (r) this.toast('Projekt gespeichert', 'ok');
+  /** as: immer nach Ort und Name fragen */
+  async saveProject(as = false) {
+    const data = JSON.stringify(this.serialize());
+    if (native?.writeProject && this.filePath && !as) {
+      const r = await native.writeProject(this.filePath, data);
+      if (r.ok) { this.setFile(this.filePath, false); return this.toast(`Gespeichert: ${r.name}`, 'ok', 1500); }
+      this.toast(`${r.error}. Wähle, wohin gespeichert werden soll.`, 'info', 4000);
+    }
+    const r = await saveFile(`${this.fileStem()}.vxf`, data, 'vxf');
+    if (!r) return;
+    this.setFile(isDesktop && /\.vxf$/i.test(r) ? r : null, false);
+    this.toast('Projekt gespeichert', 'ok');
+  }
+
+  /** Projektdatei und „nicht gespeichert“ merken */
+  setFile(path, dirty) {
+    this.filePath = path; this.dirty = dirty; this._standDirty = dirty;
+    clearTimeout(this._as); this._as = setTimeout(() => this.autosave(), 300);
+    this.updateTitle();
+  }
+
+  /** Änderungen, die das Laden selbst auslöst, zählen nicht als Bearbeitung */
+  settleFile(path = null) { this.setFile(path, false); this._quietUntil = performance.now() + 400; }
+
+  updateTitle() {
+    const n = this.filePath ? this.filePath.split(/[\\/]/).pop() : this.projectName;
+    document.title = `${this.dirty ? '• ' : ''}${n} – VoxelForge`;
+    $('#st-file').textContent = this.dirty ? 'Nicht gespeichert' : this.filePath ? 'Gespeichert' : '';
+    $('#st-file').title = this.filePath || '';
+  }
+
+  // ---------- Frühere Stände ----------
+  /** Projekt beiseitelegen, bevor es ersetzt wird */
+  async keepStand(why) {
+    if (!this.model.count) return;
+    this._standDirty = false;
+    try {
+      const data = JSON.stringify(this.serialize()), img = await bytesToImage(await (await fetch(this.viewport.screenshot())).blob());
+      const c = document.createElement('canvas'); c.width = 200; c.height = 130;
+      const k = Math.max(c.width / img.width, c.height / img.height), x = c.getContext('2d');
+      x.drawImage(img, (c.width - img.width * k) / 2, (c.height - img.height * k) / 2, img.width * k, img.height * k);
+      await addStand({ name: this.projectName, count: this.model.count, frames: this.anim.count, why, thumb: c.toDataURL('image/jpeg', 0.8), data });
+    } catch (e) { console.warn('Stand nicht gesichert:', e); }
+  }
+
+  async showStands() {
+    let list;
+    try { list = await listStands(); } catch (e) { return this.toast('Frühere Stände sind nicht lesbar: ' + e.message, 'error'); }
+    if (!list.length) return this.toast('Noch keine früheren Stände. Sie entstehen alle 10 Minuten und bevor ein Projekt ersetzt wird.', 'info', 5000);
+    const when = (t) => new Date(t).toLocaleString('de', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const r = await this.modal(`<h2>Frühere Stände</h2><p class="mini muted">Nur auf diesem Gerät, die letzten 12. Dein jetziges Projekt wird vor dem Wechsel ebenfalls gesichert.</p>
+      <div class="stands">${list.map((s) => `<div class="stand" data-id="${s.id}"><img src="${s.thumb}" alt=""><b>${esc(s.name)}</b><span class="mini">${when(s.time)}</span><span class="mini muted">${esc(s.why)} · ${s.count.toLocaleString('de')} Voxel${s.frames > 1 ? ` · ${s.frames} Frames` : ''}</span><button class="btn small" title="Diesen Stand löschen">${icon('trash')}</button></div>`).join('')}</div>`, ['Schließen'], (m) => {
+      $$('.stand', m).forEach((el) => {
+        el.addEventListener('click', () => this._closeModal(1000 + +el.dataset.id));
+        el.querySelector('button').addEventListener('click', async (e) => { e.stopPropagation(); await removeStand(+el.dataset.id); el.remove(); });
+      });
+    });
+    if (r < 1000) return;
+    const data = await loadStand(r - 1000);
+    if (!data) return;
+    await this.keepStand('Vor dem Zurückholen');
+    await this.loadProject(JSON.parse(data));
+    this.setFile(null, true);
+    this.toast('Früherer Stand geladen', 'ok');
+  }
+
+  async showRecent() {
+    const list = (await native?.recentProjects?.()) || [];
+    if (!list.length) return this.toast(isDesktop ? 'Noch keine Projekte gespeichert oder geöffnet' : 'Zuletzt geöffnete Projekte gibt es nur in der Desktop-App', 'info');
+    const r = await this.modal(`<h2>Zuletzt geöffnet</h2><div class="recent">${list.map((f, i) => `<button class="btn" data-i="${i}" ${f.exists ? '' : 'disabled'} title="${esc(f.path)}"><b>${esc(f.name)}</b><span class="mini muted">${f.exists ? esc(f.dir) : 'nicht mehr vorhanden'}</span></button>`).join('')}</div>`, ['Schließen'], (m) => $$('.recent button', m).forEach((b) => b.addEventListener('click', () => this._closeModal(1000 + +b.dataset.i))));
+    if (r < 1000) return;
+    const f = await native.openRecent(list[r - 1000].path);
+    if (!f.ok) return this.toast(f.error, 'error');
+    await this.openData({ name: f.name, path: f.path, bytes: new Uint8Array(f.data) });
+  }
+
+  async openData(f) {
+    try {
+      const data = JSON.parse(bytesToText(f.bytes));
+      if (data?.format !== 'voxelforge') throw new Error('Kein VoxelForge-Projekt');
+      if (this.dirty) await this.keepStand(`Vor dem Öffnen von ${f.name}`);
+      await this.loadProject(data);
+      this.settleFile(isDesktop && /\.vxf$/i.test(f.name) ? f.path : null);
+      this.toast(`${f.name} geöffnet`, 'ok');
+    } catch (e) { this.toast('Öffnen fehlgeschlagen: ' + e.message, 'error'); }
   }
 
   async openProject() {
     const f = await openFile(['vxf', 'json', ...IMPORT_EXTS.filter((e) => e !== 'json')]);
     if (!f) return;
-    try {
-      if (!/\.(vxf|json)$/i.test(f.name)) return this.importModel(f);
-      await this.loadProject(JSON.parse(bytesToText(f.bytes)));
-      this.toast(`${f.name} geöffnet`, 'ok');
-    } catch (e) { this.toast('Öffnen fehlgeschlagen: ' + e.message, 'error'); }
+    if (!/\.(vxf|json)$/i.test(f.name)) return this.importModel(f);
+    return this.openData(f);
   }
 
   async newProject() {
@@ -739,9 +1049,13 @@ class App {
       sync();
     });
     if (r !== 1) return;
+    const kept = this.dirty && this.model.count > 0;
     const human = $('#np-tpl .active').dataset.v === 'human' ? humanCells({ height: +$('#np-height .active').dataset.v, body: $('#np-body .active').dataset.v }) : null;
     const size = human?.size || { x: +$('#np-x').value || 32, y: +$('#np-y').value || 32, z: +$('#np-z').value || 32 };
-    if (!$('#np-keep').checked) { this.materials.list = []; DEFAULT_MATERIALS.forEach((m) => this.materials.add(m)); }
+    const keep = $('#np-keep').checked;
+    if (kept) await this.keepStand('Vor dem neuen Projekt');
+    this.sel.none();
+    if (!keep) { this.materials.list = []; DEFAULT_MATERIALS.forEach((m) => this.materials.add(m)); }
     const voxels = new Map();
     if (human) {
       let skin = this.materials.list.findIndex((m) => m.name === 'Haut');
@@ -766,6 +1080,8 @@ class App {
       this.viewport.frame();
     }
     this.updateSizeInputs();
+    this.settleFile();
+    if (kept) this.toast('Das vorherige Projekt liegt unter Datei → Frühere Stände', 'info', 5000);
   }
 
   // ---------- Modell-Import (alle Formate) ----------
@@ -783,7 +1099,7 @@ class App {
       return this.toast(`Import von ${f.name} fehlgeschlagen: ${e.message}`, 'error', 7000);
     }
     this.status('');
-    if (parsed.project) { await this.loadProject(parsed.project); return this.toast(`${f.name} geöffnet`, 'ok'); }
+    if (parsed.project) { if (this.dirty) await this.keepStand(`Vor dem Öffnen von ${f.name}`); await this.loadProject(parsed.project); this.settleFile(); return this.toast(`${f.name} geöffnet`, 'ok'); }
     const mesh = !!parsed.mesh;
     const nCols = mesh ? null : new Set(parsed.voxels.map((v) => (v[3] << 16) | (v[4] << 8) | v[5])).size;
     if (!mesh && !parsed.voxels.length) return this.toast('Die Datei enthält keine Voxel', 'error');
@@ -946,11 +1262,14 @@ class App {
 
   // ---------- Autosave ----------
   scheduleAutosave() {
+    if (this._ready && !this.dirty && performance.now() > (this._quietUntil || 0)) { this.dirty = true; this.updateTitle(); }
+    if (this.dirty) this._standDirty = true;
     clearTimeout(this._as);
     this._as = setTimeout(() => this.autosave(), 1500);
   }
   autosave() {
     const data = this.serialize();
+    data.file = { path: this.filePath || null, dirty: !!this.dirty }; // gehört fest zu genau diesem Inhalt
     try { localStorage.setItem('voxelforge-autosave-v2', JSON.stringify(data)); }
     catch {
       // Speicher voll (meist große Referenzbilder) -> ohne Bilder sichern
@@ -964,6 +1283,7 @@ class App {
       const data = JSON.parse(s);
       if (!data.materials?.length) return false;
       await this.loadProject(data);
+      this.filePath = data.file?.path || null; this.dirty = data.file ? !!data.file.dirty : false;
       return true;
     } catch { return false; }
   }
@@ -975,6 +1295,16 @@ class App {
       case 'new': return this.newProject();
       case 'open': return this.openProject();
       case 'save': return this.saveProject();
+      case 'save-as': return this.saveProject(true);
+      case 'recent': return this.showRecent();
+      case 'stands': return this.showStands();
+      case 'copy': return this.sel.copy();
+      case 'cut': return this.sel.cut();
+      case 'paste': this.showTab('model'); return this.sel.paste();
+      case 'duplicate': return this.sel.duplicate();
+      case 'select-all': this.showTab('model'); if (!this.sel.active) this.setTool('select'); return this.sel.all();
+      case 'replace-mat': return this.replaceMaterial();
+      case 'palette': return this.loadPalette();
       case 'import-vox': return this.importModel(null, ['vox']);
       case 'import-model': return this.importModel();
       case 'ai': this.showTab('model'); return this.assistant.toggle(true);
@@ -989,8 +1319,8 @@ class App {
       case 'redo': { if (this.state.tool === 'rig' && this.rigUI?.handlesRedo) return this.rigUI.redo(); const l = m.redo(); this.status(l ? `Wiederholt: ${l}` : 'Nichts zu wiederholen'); return; }
       case 'center': return this.transform('center');
       case 'hollow': return m.replaceAll(transforms.hollow(m), 'Aushöhlen');
-      case 'scale2': return m.replaceAll(transforms.scale2(m), 'Verdoppeln');
-      case 'halve': return m.replaceAll(transforms.halve(m), 'Halbieren');
+      case 'scale2': return this.scaleModel(true);
+      case 'halve': return this.scaleModel(false);
       case 'clear': return m.replaceAll(new Map(), 'Alles löschen');
       case 'frame': return this.viewport.frame();
       case 'view-front': return this.viewport.setView('front');
@@ -1035,7 +1365,8 @@ class App {
       if ($('#modal-bg').classList.contains('show')) { if (e.key === 'Escape') this._closeModal?.(0); return; }
       const k = e.key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
-      if (ctrl && k === 's') { e.preventDefault(); return this.saveProject(); }
+      if (this.sel.dragging) { e.preventDefault(); if (e.key === 'Escape') this.sel.escape(); return; } // mitten im Ziehen nur abbrechen
+      if (ctrl && k === 's') { e.preventDefault(); return this.saveProject(e.shiftKey); }
       if (ctrl && k === 'o') { e.preventDefault(); return this.openProject(); }
       if (ctrl && k === 'n') { e.preventDefault(); return this.newProject(); }
       if (ctrl && !e.shiftKey && k === 'b') { e.preventDefault(); return imageToVoxelDialog(this); }
@@ -1055,7 +1386,18 @@ class App {
       if (this.timeline?.onKey(e)) return;
       if (ctrl && k === 'z') { e.preventDefault(); return this.cmd(e.shiftKey ? 'redo' : 'undo'); }
       if (ctrl && k === 'y') { e.preventDefault(); return this.cmd('redo'); }
+      if (ctrl && !e.shiftKey && !e.altKey && this.state.tool !== 'rig') {
+        const c = { c: 'copy', x: 'cut', v: 'paste', d: 'duplicate', a: 'select-all' }[k];
+        if (c) { e.preventDefault(); return this.cmd(c); }
+      }
       if (ctrl) return;
+      if (this.sel.active) {
+        if (e.key === 'Escape') return this.sel.escape();
+        if ((e.key === 'Delete' || e.key === 'Backspace') && this.sel.size) { e.preventDefault(); return this.sel.remove(); }
+        if (/^(Arrow|Page)/.test(e.code) && this.sel.size) { e.preventDefault(); return this.sel.arrowKey(e.code, e.shiftKey ? 8 : 1); }
+      }
+      if (this.state.slice.on && (e.code === 'PageUp' || e.code === 'PageDown')) { e.preventDefault(); return this.sliceTo(this.state.slice.pos + (e.code === 'PageUp' ? 1 : -1)); }
+      if ((e.key === '+' || e.key === '-') && ['place', 'erase', 'paint'].includes(this.state.tool)) return this.setBuildSize(this.state.buildSize + (e.key === '+' ? 1 : -1));
       if (e.altKey && (k === 'x' || k === 'y' || k === 'z')) { e.preventDefault(); return this.toggleSym(k); }
       const t = TOOLS.find((x) => x.key && x.key.toLowerCase() === k);
       if (t) return this.setTool(t.id);
@@ -1131,10 +1473,12 @@ class App {
           ${row('F', 'Modell einpassen')}${row('Num 1 / 3 / 7', 'Vorne / Rechts / Oben')}${row('Num 5', 'Ortho/Perspektive')}${row('Würfel unten rechts', 'Klick = Achsenansicht')}
         </table>
         <h3>Allgemein</h3><table>
-          ${row('Strg+Z / Strg+Y', 'Rückgängig / Wiederholen')}${row('Strg+K', 'KI-Assistent')}${row('Strg+B', 'Bild → Voxel')}${row('Strg+S / Strg+O', 'Speichern / Öffnen')}${row('Strg+E', 'Schnell-Export GLB')}${row('Tab', 'Nächster Tab')}
+          ${row('Strg+Z / Strg+Y', 'Rückgängig / Wiederholen')}${row('Strg+K', 'KI-Assistent')}${row('Strg+B', 'Bild → Voxel')}${row('Strg+S / Strg+O', 'Speichern / Öffnen')}${row('Strg+Umschalt+S', 'Speichern unter')}${row('Strg+E', 'Schnell-Export GLB')}${row('Tab', 'Nächster Tab')}
         </table></div>
         <div><h3>Modellieren</h3><table>
           ${TOOLS.filter((t) => !t.sep).map((t) => row(t.key, `<b>${t.name}</b> – ${t.hint}`)).join('')}
+          ${row('+ / −', 'Pinselgröße beim Zeichnen, Radieren, Umfärben')}${row('Strg+C / X / V / D', 'Auswahl kopieren, ausschneiden, einfügen, duplizieren')}
+          ${row('Pfeile, Bild↑↓', 'Auswahl verschieben (Umschalt = 8)')}${row('Entf / Esc', 'Auswahl löschen / aufheben')}${row('Bild↑ / Bild↓', 'Schnittebene bewegen')}
           ${row('Strg+Klick', 'Pipette')}${row('1–9, [ ]', 'Material wählen')}
           ${row('M + Shift / Alt', 'Malen: radieren / Farbe aufnehmen')}
           ${row('K + Shift', 'Rig: in 15°-Schritten drehen')}

@@ -156,6 +156,31 @@ export class MaterialLibrary extends EventTarget {
     return this.list.length - 1;
   }
 
+  /** Viele Farben auf einmal (Palette). Liefert, wie viele neu dazugekommen sind */
+  addColors(list) {
+    const have = new Set(this.list.map((_, i) => rgbToHex(...this.average(i))));
+    let n = 0;
+    for (const { color, name } of list) {
+      if (have.has(color) || this.list.length >= 255) continue;
+      have.add(color); n++;
+      this.list.push(this.create({ name: name || color.toUpperCase(), color }));
+    }
+    if (n) this.emit('list');
+    return n;
+  }
+
+  /** Index eines Materials aus der Zwischenablage; fehlt es (anderes Projekt), wird es angelegt */
+  adopt(src) {
+    const same = (m) => m === src || (m.name === src.name && m.color === src.color && m.size === src.size && m.uniform === src.uniform && m.roughness === src.roughness && m.metalness === src.metalness && m.emissive === src.emissive && m.opacity === src.opacity);
+    const i = this.list.indexOf(src), j = i >= 0 ? i : this.list.findIndex(same);
+    if (j >= 0) return j;
+    const n = this.add({ ...src, preset: 'flat' });
+    if (n < 0) return -1;
+    this.list[n].canvases.forEach((c, f) => { const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(src.canvases[f], 0, 0); });
+    this.touch(n);
+    return n;
+  }
+
   duplicate(i) {
     const src = this.list[i];
     const m = this.create({ ...src, name: src.name + ' Kopie', size: src.size });

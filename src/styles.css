@@ -371,3 +371,34 @@ label.row > span { min-width: 34px; text-align: right; }
 /* Textur-Generator */
 .tg-row { display: grid; grid-template-columns: 150px 1fr 32px; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
 .tg-row b { text-align: right; font-weight: 500; color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
+
+/* Auswahl, Schnitt, Pinsel */
+.sel-band { position: absolute; display: none; border: 1px solid #8fb8ff; background: rgba(91,140,255,.16); pointer-events: none; }
+.slice-pill #slice-more { display: flex; align-items: center; gap: 6px; }
+.slice-pill #slice-more[hidden] { display: none; }
+.slice-pill input[type=range] { width: 130px; flex: none; accent-color: #ffc24d; }
+.slice-pill b { min-width: 48px; text-align: center; font-weight: 500; font-variant-numeric: tabular-nums; }
+.slice-pill button[data-x] { width: auto; padding: 0 8px; font-weight: 500; }
+.slice-pill button.active, .slice-pill button.active[data-v] { background: #ffc24d; color: #1b1e25; }
+.panel-head.fold { cursor: pointer; justify-content: flex-start; }
+.panel-head.fold .muted { margin-left: auto; }
+.panel-head.fold::before { content: '▾'; font-size: 10px; width: 9px; }
+.panel-head.fold.shut::before { content: '▸'; }
+.panel-head.fold:hover { color: var(--text); }
+.fold-body[hidden] { display: none; }
+.btn[data-sel]:disabled { cursor: default; }
+
+/* Frühere Stände, zuletzt geöffnet */
+.stands { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; max-height: 420px; overflow: auto; }
+.stand { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 6px; border: 1px solid var(--bg4); border-radius: 8px; background: var(--bg2); cursor: pointer; }
+.stand:hover { border-color: var(--accent); }
+.stand img { width: 100%; border-radius: 5px; display: block; }
+.stand b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stand .btn { position: absolute; right: 10px; top: 10px; padding: 4px; }
+.recent { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow: auto; }
+.recent .btn { flex-direction: column; align-items: flex-start; gap: 1px; }
+.recent .mini { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.mat-btns { gap: 4px; flex-wrap: wrap; }
+.mat-btns .btn { padding: 6px 7px; }
+.mat-btns #mat-tex { margin-left: auto; }
+#rp-from, #rp-to { margin-left: auto; width: 210px; }

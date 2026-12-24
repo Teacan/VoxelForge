@@ -8,6 +8,8 @@ const P = {
   bucket: '<path d="M5 11l7-7 7 7-7 7z"/><path d="M5 11h14M20 15s1.5 2 1.5 3a1.5 1.5 0 01-3 0c0-1 1.5-3 1.5-3z"/>',
   fill: '<path d="M5 11l7-7 7 7-7 7z"/><path d="M5 11h14M20 15s1.5 2 1.5 3a1.5 1.5 0 01-3 0c0-1 1.5-3 1.5-3z"/>',
   picker: '<path d="M14 6l4 4M17.5 2.5a2.1 2.1 0 013 3L9 17l-4 1 1-4z"/><path d="M3 21l2-2"/>',
+  select: '<path d="M4 8V5a1 1 0 011-1h3M12 4h3M19 4a1 1 0 011 1v3M4 12v3M4 19a1 1 0 001 1h3"/><path d="M11 11l9.5 3.6-4.1 1.8-1.8 4.1z"/>',
+  swap: '<path d="M4 8h13M13 4l4 4-4 4M20 16H7M11 12l-4 4 4 4"/>',
   pick: '<path d="M14 6l4 4M17.5 2.5a2.1 2.1 0 013 3L9 17l-4 1 1-4z"/><path d="M3 21l2-2"/>',
   box: '<path d="M4 8l8-4 8 4v8l-8 4-8-4z" stroke-dasharray="2 2"/><path d="M4 8l8 4 8-4M12 12v8"/>',
   line: '<path d="M4 20L20 4"/><circle cx="4" cy="20" r="1.6"/><circle cx="20" cy="4" r="1.6"/>',

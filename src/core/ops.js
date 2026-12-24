@@ -62,6 +62,19 @@ export function boxCells(a, b) {
   return out;
 }
 
+/** Zellen eines Pinsels. shape: cube | ball | flat. mode add: der Pinsel sitzt auf der Fläche statt halb darin */
+export function brushCells(c, normal, size, shape, mode) {
+  if (size <= 1) return [c];
+  const ax = Math.max(0, normal.findIndex(Boolean)), o = Math.floor((size - 1) / 2), lo = c.map((v) => v - o), n = [size, size, size];
+  if (shape === 'flat') { n[ax] = 1; lo[ax] = c[ax]; } else if (mode === 'add') lo[ax] = normal[ax] < 0 ? c[ax] - size + 1 : c[ax];
+  const mid = (size - 1) / 2, r2 = (size / 2) ** 2 + (size === 2 ? 1 : 0), out = [];
+  for (let x = 0; x < n[0]; x++) for (let y = 0; y < n[1]; y++) for (let z = 0; z < n[2]; z++) {
+    if (shape === 'ball' && (x - mid) ** 2 + (y - mid) ** 2 + (z - mid) ** 2 > r2) continue;
+    out.push([lo[0] + x, lo[1] + y, lo[2] + z]);
+  }
+  return out;
+}
+
 // Bresenham in 3D
 export function lineCells(a, b) {
   const out = [];

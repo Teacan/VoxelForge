@@ -72,17 +72,18 @@ export class VoxelModel extends EventTarget {
     return true;
   }
 
-  commit(label = '') {
+  // extra = { undo, redo }: gehört zum selben Schritt (z. B. mitbewegte Bemalung)
+  commit(label = '', extra = null) {
     const b = this.batch;
     this.batch = null;
-    if (!b || b.size === 0) return;
     const changes = [];
-    for (const [k, before] of b) {
+    for (const [k, before] of b || []) {
       const after = this.voxels.get(k);
       if (before !== after) changes.push([k, before, after]);
     }
-    if (!changes.length) return;
-    this.undoStack.push({ label, changes });
+    if (!changes.length && !extra) return;
+    extra ??= this.onCommit?.(changes) ?? null;
+    this.undoStack.push({ label, changes, extra });
     if (this.undoStack.length > this.maxHistory) this.undoStack.shift();
     this.redoStack.length = 0;
     this.emit();
@@ -120,6 +121,7 @@ export class VoxelModel extends EventTarget {
     if (!op) return null;
     if (op.custom) { op.custom.undo(); this.redoStack.push(op); return op.label; }
     this._apply(op.changes, false);
+    op.extra?.undo();
     this.redoStack.push(op);
     this.emit();
     return op.label;
@@ -130,13 +132,14 @@ export class VoxelModel extends EventTarget {
     if (!op) return null;
     if (op.custom) { op.custom.redo(); this.undoStack.push(op); return op.label; }
     this._apply(op.changes, true);
+    op.extra?.redo();
     this.undoStack.push(op);
     this.emit();
     return op.label;
   }
 
   // Ganzen Inhalt ersetzen (als ein Undo-Schritt)
-  replaceAll(newMap, label = 'Ersetzen') {
+  replaceAll(newMap, label = 'Ersetzen', extra = null) {
     this.begin();
     for (const k of this.voxels.keys()) if (!newMap.has(k)) this.batch.set(k, this.voxels.get(k));
     for (const [k, v] of newMap) {
@@ -144,7 +147,7 @@ export class VoxelModel extends EventTarget {
     }
     this.voxels = new Map(newMap);
     this._all = true;
-    this.commit(label);
+    this.commit(label, extra);
     this.emit();
   }
 

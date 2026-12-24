@@ -163,6 +163,30 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 // ---------- IPC: Dateien ----------
 const toBuf = (data) => (typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data));
 
+// Zuletzt benutzte Projekte. Nur diese (vom Nutzer im Dialog gewählten) Dateien dürfen ohne Dialog geschrieben werden
+const recent = () => (loadSettings().recent || []).filter((r) => r && typeof r.path === 'string');
+function remember(p) {
+  if (!/\.vxf$/i.test(p)) return;
+  saveSettings({ ...loadSettings(), recent: [{ path: p, time: Date.now() }, ...recent().filter((r) => r.path !== p)].slice(0, 10) });
+}
+ipcMain.handle('recent-projects', () => recent().map((r) => ({ ...r, name: path.basename(r.path), dir: path.dirname(r.path), exists: fs.existsSync(r.path) })));
+ipcMain.handle('open-recent', (_e, p) => {
+  if (!recent().some((r) => r.path === p)) return { ok: false, error: 'Unbekannte Datei' };
+  try { const data = fs.readFileSync(p); remember(p); return { ok: true, name: path.basename(p), path: p, data }; } catch {
+    saveSettings({ ...loadSettings(), recent: recent().filter((r) => r.path !== p) });
+    return { ok: false, error: 'Die Datei gibt es nicht mehr' };
+  }
+});
+ipcMain.handle('write-project', (_e, { path: p, data }) => {
+  if (!recent().some((r) => r.path === p) || !/\.vxf$/i.test(p)) return { ok: false, error: 'Unbekannte Datei' };
+  if (!fs.existsSync(p)) return { ok: false, error: 'Die Datei gibt es nicht mehr' };
+  const tmp = `${p}.neu`;
+  try { // erst vollständig daneben schreiben, dann austauschen: ein Absturz zerstört die alte Datei nicht
+    fs.writeFileSync(tmp, toBuf(data)); fs.renameSync(tmp, p); remember(p);
+    return { ok: true, name: path.basename(p) };
+  } catch (err) { fs.rmSync(tmp, { force: true }); return { ok: false, error: err.message }; }
+});
+
 ipcMain.handle('save-file', async (_e, { defaultName, filters, data }) => {
   const s = loadSettings();
   const r = await dialog.showSaveDialog(win, {
@@ -172,6 +196,7 @@ ipcMain.handle('save-file', async (_e, { defaultName, filters, data }) => {
   if (r.canceled || !r.filePath) return null;
   fs.writeFileSync(r.filePath, toBuf(data));
   saveSettings({ ...loadSettings(), lastDir: path.dirname(r.filePath) });
+  remember(r.filePath);
   return r.filePath;
 });
 
@@ -205,6 +230,7 @@ ipcMain.handle('open-file', async (_e, { filters }) => {
   if (r.canceled || !r.filePaths[0]) return null;
   const p = r.filePaths[0];
   saveSettings({ ...loadSettings(), lastDir: path.dirname(p) });
+  remember(p);
   return { name: path.basename(p), path: p, data: fs.readFileSync(p) };
 });
 

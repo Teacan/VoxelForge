@@ -24,7 +24,10 @@
         <div class="menu-list">
           <button data-cmd="new">Neues Projekt… <kbd>Strg+N</kbd></button>
           <button data-cmd="open">Projekt öffnen… <kbd>Strg+O</kbd></button>
+          <button data-cmd="recent">Zuletzt geöffnet…</button>
           <button data-cmd="save">Projekt speichern <kbd>Strg+S</kbd></button>
+          <button data-cmd="save-as">Speichern unter… <kbd>Strg+Umschalt+S</kbd></button>
+          <button data-cmd="stands">Frühere Stände…</button>
           <hr>
           <button data-cmd="import-model">Voxel-/3D-Modell importieren… <kbd>Strg+I</kbd></button>
           <button data-cmd="import-image">Bild → Voxel (Ansichten / KI-Tiefe)… <kbd>Strg+B</kbd></button>
@@ -43,6 +46,15 @@
         <div class="menu-list">
           <button data-cmd="undo">Rückgängig <kbd>Strg+Z</kbd></button>
           <button data-cmd="redo">Wiederholen <kbd>Strg+Y</kbd></button>
+          <hr>
+          <button data-cmd="cut">Ausschneiden <kbd>Strg+X</kbd></button>
+          <button data-cmd="copy">Kopieren <kbd>Strg+C</kbd></button>
+          <button data-cmd="paste">Einfügen <kbd>Strg+V</kbd></button>
+          <button data-cmd="duplicate">Duplizieren <kbd>Strg+D</kbd></button>
+          <button data-cmd="select-all">Alles auswählen <kbd>Strg+A</kbd></button>
+          <hr>
+          <button data-cmd="replace-mat">Material ersetzen…</button>
+          <button data-cmd="palette">Palette laden…</button>
           <hr>
           <button data-cmd="center">Modell zentrieren</button>
           <button data-cmd="hollow">Aushöhlen (Innenvoxel entfernen)</button>
@@ -90,6 +102,11 @@
             <div class="mode-pill sym-pill" id="sym-pill"><span>Spiegeln</span>
               <button data-v="x" title="Links und rechts spiegeln (Alt+X)">X</button><button data-v="y" title="Oben und unten spiegeln (Alt+Y)">Y</button><button data-v="z" title="Vorne und hinten spiegeln (Alt+Z)">Z</button>
             </div>
+            <div class="mode-pill sym-pill slice-pill" id="slice-pill"><span title="Teile des Modells ausblenden, um innen zu arbeiten">Schnitt</span>
+              <button data-v="0" title="Von der Seite aufschneiden">X</button><button data-v="1" title="Von oben aufschneiden">Y</button><button data-v="2" title="Von vorne aufschneiden">Z</button>
+              <div id="slice-more" hidden><input type="range" id="slice-pos" min="0" max="31" value="31" title="Bild↑ / Bild↓"><b id="slice-num"></b>
+                <button data-x="single" title="Nur diese eine Ebene zeigen und darauf zeichnen">1 Ebene</button><button data-x="flip" title="Die andere Seite zeigen">⇄</button></div>
+            </div>
           </div>
         </div>
         <div class="timeline" id="timeline"></div>
@@ -111,6 +128,7 @@
     <span id="st-coords">–</span>
     <span id="st-count">0 Voxel</span>
     <span id="st-size"></span>
+    <span id="st-file"></span>
     <span class="grow" id="st-msg"></span>
     <span id="st-platform"></span>
   </footer>

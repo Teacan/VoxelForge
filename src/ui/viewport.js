@@ -6,12 +6,13 @@ import { buildGeometry, FACES } from '../core/mesher.js';
 import { FacePaint } from '../core/facepaint.js';
 import { faceCoords, voxelAt } from '../core/uvmap.js';
 import { hexToRgb, rgbToHex } from '../core/materials.js';
-import { floodSame, planeRegion, boxCells, lineCells, ellipsoidCells, raycastCells } from '../core/ops.js';
-import { unkey } from '../core/model.js';
+import { floodSame, planeRegion, boxCells, lineCells, ellipsoidCells, raycastCells, brushCells } from '../core/ops.js';
+import { key, unkey } from '../core/model.js';
 
 const CHUNK_BITS = 4; // Blöcke von 16³
 
 const SHAPE_TOOLS = new Set(['box', 'line', 'sphere']);
+const FREE_TOOLS = new Set(['place', 'erase', 'paint']); // Freihand, mit Pinselgröße
 const EDIT_TOOLS = new Set(['place', 'erase', 'extrude', ...SHAPE_TOOLS]); // ein Klick zu viel ändert die Form
 
 // Schutz vor Versehen: ms = Sperre für den nächsten Klick auf dieselbe Stelle, px = Weg, ab dem ein Klick zum Ziehen wird
@@ -96,7 +97,7 @@ export class Viewport {
     el.addEventListener('pointermove', (e) => this.onMove(e));
     el.addEventListener('pointerup', (e) => this.onUp(e));
     el.addEventListener('pointercancel', (e) => this.onUp(e));
-    el.addEventListener('pointerleave', () => { this.cursor.visible = false; });
+    el.addEventListener('pointerleave', () => { if (!this.app.sel?.dragging) this.cursor.visible = false; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.model.addEventListener('change', () => (this.needsUpdate = true));
@@ -172,7 +173,8 @@ export class Viewport {
     this.centerObj = this._centerMark(s);
     this.helpers.add(this.centerObj);
     this.symObj = null; // wurde mit helpers.clear() entfernt
-    queueMicrotask(() => this.updateSymPlanes());
+    this.sliceObj = null;
+    queueMicrotask(() => { this.updateSymPlanes(); this.app.fixSlice?.(); this.updateSlicePlane(); });
 
     const box = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(s.x, s.y, s.z)),
@@ -328,11 +330,82 @@ export class Viewport {
     const c = this.chunks.get(ci);
     if (c.mesh) { this.chunkGroup.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh = null; }
     if (!c.keys.size) { this.chunks.delete(ci); return; }
-    const geo = buildGeometry(this.model.voxels, { ...this._opts, keys: c.keys });
+    const geo = buildGeometry(this._seen(), { ...this._opts, keys: c.keys });
+    if (!geo.index.count) { geo.dispose(); return; } // ganz ausgeblendet oder verdeckt
     const mesh = new THREE.Mesh(geo, this.materials);
     mesh.castShadow = mesh.receiveShadow = true;
     this.chunkGroup.add(mesh);
     c.mesh = mesh;
+  }
+
+  // ---------- Schnittansicht: Teile ausblenden, um innen zu arbeiten ----------
+  hidden(x, y, z) {
+    const s = this.app.state.slice;
+    if (!s.on) return false;
+    const v = s.axis === 0 ? x : s.axis === 1 ? y : z;
+    return s.single ? v !== s.pos : s.flip ? v < s.pos : v > s.pos;
+  }
+
+  /** belegt und nicht ausgeblendet */
+  solid(x, y, z) { return this.model.has(x, y, z) && !this.hidden(x, y, z); }
+
+  /** Voxel, wie der Netz-Bau sie sieht (ausgeblendete fehlen, damit die Schnittfläche geschlossen ist) */
+  _seen() {
+    const v = this.model.voxels, s = this.app.state.slice;
+    if (!s.on) return v;
+    const at = s.axis === 2 ? (k) => (k % 1024) - 512 : s.axis === 1 ? (k) => (Math.floor(k / 1024) % 1024) - 512 : (k) => Math.floor(k / 1048576) - 512;
+    const out = s.single ? (k) => at(k) !== s.pos : s.flip ? (k) => at(k) < s.pos : (k) => at(k) > s.pos;
+    return { get: (k) => (out(k) ? undefined : v.get(k)) };
+  }
+
+  /** Nach einer Änderung am Schnitt. from = bisherige Ebene: nur Blöcke dazwischen neu bauen */
+  sliceChanged(from) {
+    const s = this.app.state.slice;
+    this.updateSlicePlane();
+    this.cursor.visible = false;
+    if (from === undefined || this.needsRebuild || this.needsUpdate) { this.needsRebuild = true; return; }
+    const lo = (Math.min(from, s.pos) - 1) >> CHUNK_BITS, hi = (Math.max(from, s.pos) + 1) >> CHUNK_BITS;
+    for (const ci of [...this.chunks.keys()]) {
+      const c = [Math.floor(ci / 16384) - 64, (Math.floor(ci / 128) % 128) - 64, (ci % 128) - 64][s.axis];
+      if (c >= lo && c <= hi) this._buildChunk(ci);
+    }
+  }
+
+  updateSlicePlane() {
+    if (this.sliceObj) { this.helpers.remove(this.sliceObj); this.sliceObj.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); this.sliceObj = null; }
+    const s = this.app.state.slice;
+    if (!s.on) return;
+    const z = this.model.size, dims = [z.x, z.y, z.z], [u, v] = [[1, 2], [0, 2], [0, 1]][s.axis], lines = [], at = s.single || s.flip ? s.pos : s.pos + 1;
+    const line = (u0, v0, u1, v1) => { for (const [a, b] of [[u0, v0], [u1, v1]]) { const p = [0, 0, 0]; p[s.axis] = at; p[u] = a; p[v] = b; lines.push(...p); } };
+    line(0, 0, dims[u], 0); line(0, dims[v], dims[u], dims[v]); line(0, 0, 0, dims[v]); line(dims[u], 0, dims[u], dims[v]);
+    const g = new THREE.Group(), add = (pts, opacity) => g.add(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color: '#ffc24d', transparent: true, opacity })));
+    add(lines.splice(0), 0.9);
+    if (s.single) { // Zeichenraster der Ebene
+      for (let i = 1; i < dims[u]; i++) line(i, 0, i, dims[v]);
+      for (let i = 1; i < dims[v]; i++) line(0, i, dims[u], i);
+      if (lines.length) add(lines, 0.22);
+    }
+    this.sliceObj = g;
+    this.helpers.add(g);
+  }
+
+  // ---------- Bildschirm <-> Raum ----------
+  ray(e) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    return this.raycaster.ray.clone();
+  }
+
+  toScreen(v) {
+    const q = v.clone().project(this.camera), r = this.renderer.domElement.getBoundingClientRect();
+    return q.z > 1 ? null : { x: r.left + ((q.x + 1) / 2) * r.width, y: r.top + ((1 - q.y) / 2) * r.height };
+  }
+
+  /** Welt-Einheiten pro Bildpunkt an dieser Stelle */
+  unitAt(p) {
+    const c = this.camera, h = this.renderer.domElement.clientHeight || 1;
+    return c.isOrthographicCamera ? (c.top - c.bottom) / c.zoom / h : (2 * c.position.distanceTo(p) * Math.tan((c.fov * Math.PI) / 360)) / h;
   }
 
   loop() {
@@ -347,6 +420,7 @@ export class Viewport {
     this.renderer.autoClear = false;
     this.renderer.clear();
     this.app.rigUI?.onFrame();
+    this.app.sel?.onFrame();
     this.renderScene();
     this.viewHelper.render(this.renderer);
   }
@@ -362,12 +436,21 @@ export class Viewport {
       const n = hit.face.normal;
       const nn = [Math.round(n.x), Math.round(n.y), Math.round(n.z)];
       const v = [Math.floor(hit.point.x - nn[0] * 0.5), Math.floor(hit.point.y - nn[1] * 0.5), Math.floor(hit.point.z - nn[2] * 0.5)];
-      return { voxel: v, normal: nn, add: [v[0] + nn[0], v[1] + nn[1], v[2] + nn[2]], point: hit.point };
+      let add = [v[0] + nn[0], v[1] + nn[1], v[2] + nn[2]];
+      if (this.app.state.slice.single && this.hidden(...add)) add = v; // eine Ebene: über vorhandene Voxel hinweg weiterzeichnen
+      return { voxel: v, normal: nn, add, point: hit.point };
     }
-    const p = new THREE.Vector3();
+    const p = new THREE.Vector3(), s = this.app.state.slice;
+    if (s.on && s.single) { // auf der freien Ebene zeichnen
+      const side = this.raycaster.ray.origin.getComponent(s.axis) >= s.pos + 0.5 ? 1 : -1, n = [0, 0, 0]; n[s.axis] = side;
+      const pl = new THREE.Plane(new THREE.Vector3(...n), -side * (side > 0 ? s.pos : s.pos + 1));
+      if (!this.raycaster.ray.intersectPlane(pl, p)) return null;
+      const c = p.toArray().map(Math.floor); c[s.axis] = s.pos;
+      return this.model.inBounds(...c) ? { voxel: null, normal: n, add: c } : null;
+    }
     if (this.raycaster.ray.intersectPlane(this.groundPlane, p)) {
       const c = [Math.floor(p.x), 0, Math.floor(p.z)];
-      if (this.model.inBounds(...c)) return { voxel: null, normal: [0, 1, 0], add: c };
+      if (this.model.inBounds(...c) && !this.hidden(...c)) return { voxel: null, normal: [0, 1, 0], add: c };
     }
     return null;
   }
@@ -379,7 +462,7 @@ export class Viewport {
     this.ndc.set(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const { origin, direction } = this.raycaster.ray;
-    return raycastCells(origin.toArray(), direction.toArray(), this.model.size, (a, b, c) => this.model.hadBefore(a, b, c));
+    return raycastCells(origin.toArray(), direction.toArray(), this.model.size, (a, b, c) => this.model.hadBefore(a, b, c) && !this.hidden(a, b, c));
   }
 
   // Strahl mit der angeklickten Fläche schneiden: Achse, Zellen-Koordinate, Lage der Fläche auf der Achse
@@ -404,7 +487,9 @@ export class Viewport {
   }
 
   symCells(c) {
-    const sym = this.app.state.symmetry, S = this.symSum();
+    const sym = this.app.state.symmetry;
+    if (!sym.x && !sym.y && !sym.z) return [c];
+    const S = this.symSum();
     let out = [c];
     if (sym.x) out = out.flatMap((p) => [p, [S[0] - p[0], p[1], p[2]]]);
     if (sym.y) out = out.flatMap((p) => [p, [p[0], S[1] - p[1], p[2]]]);
@@ -445,9 +530,10 @@ export class Viewport {
     const m = this.app.state.material;
     let changed = false, outside = 0;
     for (const c0 of cells) {
-      if (!this.model.inBounds(...c0)) continue; // ohne Original kein Spiegelbild
+      if (!this.model.inBounds(...c0) || this.hidden(...c0)) continue; // ohne Original kein Spiegelbild, Ausgeblendetes bleibt unberührt
       const fresh = !this.model.has(...c0);
       for (const c of this.symCells(c0)) {
+        if (this.hidden(...c)) continue;
         // Neu gesetzte Blöcke werden genau gespiegelt, auch wenn drüben schon etwas anderes steht
         if (mode === 'add') {
           if (!this.model.inBounds(...c)) outside++;
@@ -475,6 +561,7 @@ export class Viewport {
     const hit = this.pick(e), st = this.app.state;
     // Rig: Gelenke und Drehringe liegen auch neben der Figur
     if (st.tool === 'rig') { this.renderer.domElement.setPointerCapture(e.pointerId); this.app.rigUI?.onDown(hit, e); return; }
+    if (st.tool === 'select') { this.renderer.domElement.setPointerCapture(e.pointerId); this.app.sel?.onDown(hit, e); return; }
     if (!hit) return;
     // Zu schneller zweiter Klick auf dieselbe Stelle (prellende Taste, versehentlicher Doppelklick)
     const guard = CLICK_GUARD[st.mouse.guard], lp = this._lastPress;
@@ -501,7 +588,8 @@ export class Viewport {
     }
     if (tool === 'extrude') {
       if (!hit.voxel) return;
-      const region = planeRegion(this.model, ...hit.voxel, hit.normal, st.extrudeSameMat);
+      const look = { voxels: this.model.voxels, get: (x, y, z) => (this.hidden(x, y, z) ? undefined : this.model.get(x, y, z)), has: (x, y, z) => this.solid(x, y, z) };
+      const region = planeRegion(look, ...hit.voxel, hit.normal, st.extrudeSameMat);
       this.drag = { tool, region, normal: hit.normal, startY: e.clientY, layers: 0, origin: hit.voxel, push: e.shiftKey };
       this.model.begin();
       this._applyExtrude(e.shiftKey ? -1 : 1);
@@ -517,8 +605,8 @@ export class Viewport {
     this.model.begin();
     if (SHAPE_TOOLS.has(tool)) this._applyShape();
     else {
-      this.apply([start], mode); this.needsUpdate = true;
-      this.app.status(this.symOutside ? 'Das Spiegelbild liegt außerhalb des Arbeitsbereichs – mit „Mitte“ liegt die Spiegelebene wieder in der Mitte' : '');
+      this.apply(this._brush([start], hit.normal, mode), mode); this.needsUpdate = true;
+      this.app.status(this.symOutside && st.buildSize < 2 ? 'Das Spiegelbild liegt außerhalb des Arbeitsbereichs – mit „Mitte“ liegt die Spiegelebene wieder in der Mitte' : '');
     }
   }
 
@@ -535,7 +623,7 @@ export class Viewport {
         const src = this.model.get(...p);
         for (let i = 1; i <= layers; i++) {
           const c = [p[0] + n[0] * i, p[1] + n[1] * i, p[2] + n[2] * i];
-          for (const sc of this.symCells(c)) this.model.set(...sc, this.app.state.extrudeKeepMat ? src : m);
+          for (const sc of this.symCells(c)) if (!this.hidden(...sc)) this.model.set(...sc, this.app.state.extrudeKeepMat ? src : m);
         }
       }
     } else if (layers < 0) {
@@ -544,6 +632,15 @@ export class Viewport {
     }
     this.app.status(`Extrudieren: ${layers > 0 ? '+' : ''}${layers} Ebene(n), ${d.region.length} Flächen`);
     this.needsUpdate = true;
+  }
+
+  /** Freihand-Strich auf Pinselgröße verbreitern */
+  _brush(cells, normal, mode) {
+    const { buildSize: n, buildShape } = this.app.state;
+    if (n < 2) return cells;
+    const seen = new Set(), out = [];
+    for (const c of cells) for (const b of brushCells(c, normal, n, buildShape, mode)) { const k = key(...b); if (!seen.has(k)) { seen.add(k); out.push(b); } }
+    return out;
   }
 
   _shapeCells() {
@@ -583,9 +680,16 @@ export class Viewport {
 
   onMove(e) {
     // Loslassen verpasst (Fensterwechsel o. Ä.): Strich beenden, nicht beim Überfahren weiterarbeiten
-    if (!(e.buttons & 1) && (this.drag || this.stroke || this.vstroke || this.app.rigUI?.dragging)) this.onUp(e);
+    if (!(e.buttons & 1) && (this.drag || this.stroke || this.vstroke || this.app.rigUI?.dragging || this.app.sel?.dragging)) this.onUp(e);
     if (this.app.state.tool === 'brush') { if (this.app.state.brushUnit === 'pixel') this.brushMove(e); else this.voxelMove(e); return; }
     if (this.app.state.tool === 'rig') { this.app.rigUI?.onMove(e); return; }
+    if (this.app.state.tool === 'select') {
+      const hit = this.app.sel.dragging ? null : this.pick(e);
+      this.updateCursor(hit?.voxel ? hit : null, 'paint', false);
+      if (hit?.voxel) this.app.setCoords(hit.voxel, this.model.get(...hit.voxel));
+      this.app.sel.onMove(e, hit);
+      return;
+    }
     const d = this.drag;
     if (d) {
       if (d.tool === 'extrude') {
@@ -611,7 +715,7 @@ export class Viewport {
           d.last = c.join();
           const lc = lineCells(d.prev || d.start, c);
           d.prev = c;
-          if (this.apply(lc, 'add')) this.needsUpdate = true;
+          if (this.apply(this._brush(lc, d.normal, 'add'), 'add')) this.needsUpdate = true;
         }
         this.updateCursor(c ? { add: c } : null, 'add');
       } else {
@@ -622,7 +726,7 @@ export class Viewport {
           hit = this.pickStroke(d.x + (dx * i) / n, d.y + (dy * i) / n);
           if (!hit || hit.voxel.join() === d.last) continue;
           d.last = hit.voxel.join();
-          if (this.apply([hit.voxel], d.mode)) this.needsUpdate = true;
+          if (this.apply(this._brush([hit.voxel], hit.normal, d.mode), d.mode)) this.needsUpdate = true;
         }
         d.x = e.clientX; d.y = e.clientY;
         this.updateCursor(hit, d.mode);
@@ -901,7 +1005,7 @@ export class Viewport {
       }
     }
     for (const c0 of cells) for (const c of (s.mode === 'fill' ? [c0] : this.symCells(c0))) {
-      if (!m.has(...c)) continue;
+      if (!this.solid(...c)) continue;
       if (s.mode !== 'erase') m.set(...c, s.mat);
       // Pixel-Bemalung des Voxels entfernen, damit die neue Farbe sichtbar ist
       for (let d = 0; d < 6; d++) {
@@ -947,6 +1051,10 @@ export class Viewport {
     const c = mode === 'add' ? hit.add : hit.voxel;
     if (!c) { this.cursor.visible = false; return; }
     this.cursor.visible = true;
+    // Größe des Pinsels zeigen
+    const free = FREE_TOOLS.has(this.app.state.tool) && this.app.state.buildSize > 1, wide = this.app.state.tool === 'brush' && this.app.state.brushUnit === 'voxel' && this.app.state.brushMode !== 'fill' && this.app.state.brushMode !== 'pick' && this.app.state.brushSize > 1;
+    if (free || wide) { this._bigCursor(c, hit.normal || this.drag?.normal || [0, 1, 0], mode, wide, mirror); return; }
+    this.cursor.scale.setScalar(1);
     this.cursor.position.set(c[0] + 0.5, c[1] + 0.5, c[2] + 0.5);
     const col = mode === 'add' ? '#7dffa8' : mode === 'erase' ? '#ff6b6b' : '#7fc8ff';
     this.cursor.material.color.set(col);
@@ -963,7 +1071,21 @@ export class Viewport {
     this.cursorMirrors[0].children[0].material.color.set(col);
   }
 
+  _bigCursor(c, normal, mode, wide, mirror) {
+    const st = this.app.state, cells = brushCells(c, normal, wide ? st.brushSize : st.buildSize, st.buildShape === 'flat' && !wide ? 'flat' : 'cube', mode);
+    const a = cells[0], b = cells[cells.length - 1], dim = a.map((v, i) => b[i] - v + 1), mid = a.map((v, i) => v + dim[i] / 2);
+    this.cursor.scale.set(...dim);
+    this.cursor.position.set(...mid);
+    const col = mode === 'add' ? '#7dffa8' : mode === 'erase' ? '#ff6b6b' : '#7fc8ff';
+    for (const o of [this.cursor, this.cursorFill, this.cursorMirrors[0], this.cursorMirrors[0].children[0]]) o.material.color.set(col);
+    const S = this.symSum(), sym = [st.symmetry.x, st.symmetry.y, st.symmetry.z];
+    let pts = [mid];
+    if (mirror) sym.forEach((on, i) => { if (on) pts = pts.flatMap((p) => { const q = [...p]; q[i] = S[i] + 1 - p[i]; return q[i] === p[i] ? [p] : [p, q]; }); });
+    this.cursorMirrors.forEach((g, i) => { const p = pts[i + 1]; g.visible = !!p; if (p) g.position.set(...p.map((v, j) => (v - mid[j]) / dim[j])); });
+  }
+
   onUp(e) {
+    if (this.app.sel?.dragging) { this.app.sel.onUp(); return; }
     if (this.stroke) { this.brushUp(); return; }
     if (this.vstroke) { this.voxelUp(); return; }
     if (this.app.rigUI?.dragging) { this.app.rigUI.onUp(); return; }
@@ -989,13 +1111,16 @@ export class Viewport {
   }
 
   screenshot(scale = 1) {
+    const slice = this.app.state.slice, cut = slice.on;
+    if (cut) { slice.on = false; this.needsRebuild = true; } // immer das ganze Modell zeigen
     this.rebuild();
     // Bild für die KI-Kontrolle: Hilfsmarkierungen gehören nicht zum Modell
-    const hide = [this.centerObj, this.symObj, this.cursor, this.app.rigUI?.group].filter((o) => o?.visible);
+    const hide = [this.centerObj, this.symObj, this.sliceObj, this.cursor, this.app.rigUI?.group, this.app.sel?.group].filter((o) => o?.visible);
     hide.forEach((o) => (o.visible = false));
     this.renderScene();
     const url = this.renderer.domElement.toDataURL('image/png');
     hide.forEach((o) => (o.visible = true));
+    if (cut) { slice.on = true; this.needsRebuild = true; }
     return url;
   }
 }
